@@ -91,10 +91,10 @@ check O(1). With `seen = set()` the same function is O(n).
 | Finding | Meaning | Who removes it |
 |---|---|---|
 | Unused import | Imported, never used in that file | `clean` |
-| Unreachable code | Sits after a `return`, `raise`, `break` or `continue` | `clean` |
+| Unreachable code | Sits after a `return`, `raise`, `break` or `continue`, or after a `while True:` loop with no `break` | `clean` |
 | Unused variable | A local variable that is set but never read | `clean` if its value has no side effects, otherwise you |
-| Unused function, class or constant | Nothing in the project mentions its name | `clean --aggressive` |
-| Unused argument | A parameter the function never reads | You |
+| Unused function, class or constant | Nothing in the project uses it. This covers methods, functions nested in other functions, private constants like `_LIMIT`, and helpers in test files that no test calls | `clean --aggressive` |
+| Unused argument | A parameter the function never reads. For a method, only when no other class has a method of that name, since the two may have to match | You |
 | Commented-out code | Two or more comment lines that are really code | You |
 | Duplicate function | Same arguments and body as another function | You |
 | File never imported | A module in a package that nothing refers to | You |
@@ -110,9 +110,12 @@ them could change how the program behaves.
 1. **Read.** It parses every Python file into a syntax tree. `scan`,
    `clean` and `complexity` never import or run your code.
 2. **Collect mentions.** It records every name used in code, strings, config
-   files and templates.
+   files and templates. Docstrings describe code rather than use it, so they
+   don't count, unless they hold doctests.
 3. **Compare.** A function whose name appears nowhere else is reported. Its own
    mentions are then ignored, and the check repeats to find dead chains.
+   `self.reset()` inside a class that has its own `reset` method counts for
+   that class only, so an unused `reset` in another class is still found.
 4. **Clean.** Edits are made in memory first. It re-scans after each pass,
    because removing a function can leave an import unused. An edit that would
    leave a file with invalid syntax is dropped, and the blank lines a removal
@@ -157,10 +160,20 @@ fits the times to O(1), O(log n), O(n), O(n log n), O(n^2), O(n^3) and O(2^n).
 - It refuses to write outside a git repository, or over uncommitted changes in
   the files it would edit, unless you add `--force`.
 - Removing functions, classes and constants for real requires `--test`.
-- When unsure, it keeps the code. It doesn't report decorated functions (such as
-  web routes), methods of classes that inherit from another class, methods that
-  are part of a protocol (`read`, `keys`, `__len__`), names in `__all__`, or
-  files a framework finds by name (Django's `admin.py`, pytest's `conftest.py`).
+- When unsure, it keeps the code. It doesn't report:
+  - functions with a decorator that registers them, such as web routes, pytest
+    fixtures and task-queue tasks. Decorators that only wrap a function, like
+    `@dataclass` and `@lru_cache`, don't hide anything.
+  - methods of classes that inherit from a class in another package, since
+    that package may call them.
+  - methods that are part of a protocol (`read`, `keys`, `__len__`), methods of
+    `typing.Protocol` interfaces, and abstract methods.
+  - names in `__all__`, and names your code finds by a prefix while running,
+    like `getattr(self, f"cmd_{verb}")`.
+  - files a framework finds by name (Django's `admin.py`, pytest's
+    `conftest.py`).
+- An import of one of your own modules may be there for its side effects
+  (Django's `from . import signals`), so `clean` never removes one by itself.
 
 The undo is only as good as your tests. If they don't cover something,
 codebroom can't tell that it broke.
@@ -196,7 +209,11 @@ other than the current one, for example `codebroom scan path/to/project`.
   arguments and constants each, and a few slow spots such as `x in list` inside
   a loop.
 - **Python's standard library:** 14,311 functions in 593 files analysed for
-  complexity in about 16 seconds, with no errors.
+  complexity in about 16 seconds, with no errors. A full `scan` of it,
+  tests included, takes 47 seconds. It found real leftovers, for example
+  `tkinter`'s `BaseWidget._do` (marked "XXX Obsolete" and never called), and
+  `_ascii_split` in `email.header`, which never reads its `splitchars`
+  parameter because it uses `self._splitchars` instead.
 
 These are well-kept projects, so small numbers are expected.
 
@@ -204,8 +221,9 @@ These are well-kept projects, so small numbers are expected.
 
 - **Python is dynamic.** Code that builds names while running can fool any tool
   like this. Review the findings and use `--test`.
-- Name matching is cautious: an unused `save()` is missed if anything else in
-  the project mentions `save`.
+- Name matching is cautious: an unused `save()` is missed if code elsewhere
+  calls `.save()` on some other object, because codebroom can't tell which
+  class that object belongs to.
 - Complexity estimates can't see inside other packages (their calls count as
   O(1)), can't tell how long most `while True` loops run, and assume a
   container is a list unless the code shows otherwise. They describe the worst

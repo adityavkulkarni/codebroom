@@ -18,6 +18,11 @@
   complexity table.
 - New checks: unused local variables, unused arguments, unused module
   constants (including dead chains through them).
+- Dead-code checks now also cover methods of classes whose ancestors are all
+  in the project, nested functions, private constants (`_LIMIT`), helpers in
+  test files that no test calls, unused `*args` / `**kwargs`, and method
+  arguments when no other class defines the method.
+- Code after a `while True:` loop with no `break` is reported as unreachable.
 - Configuration in `[tool.codebroom]` or `.codebroom.toml`: `exclude`,
   `ignore-names`, `disable`, `library`, `fail-on`, `max-complexity`, `baseline`.
 - `# codebroom: ignore` comments.
@@ -36,7 +41,25 @@
   time, and `raise` followed by `yield` (a deliberate generator).
 - Files in `examples/`, `docs/`, `scripts/` and similar folders are no longer
   treated as a library's public API.
+- `self.reset()` inside a class that defines `reset` counts only for that
+  class, so an unused `reset` elsewhere is found.
+- Decorators that only wrap (`@dataclass`, `@lru_cache`, `@cache`,
+  `@cached_property`, `@contextmanager`...) no longer hide dead code.
+  Decorators that register a function (routes, fixtures, tasks) still do.
+- Names mentioned only in docstrings no longer count as used. Doctests still do.
+- Names the code finds by prefix at run time (`getattr(self, f"cmd_{verb}")`,
+  `"visit_" + kind`) are kept.
+- A project module imported for its side effects (`from . import signals`) is
+  never removed automatically, and isn't reported at all inside a function.
+- In a library, code its public API uses is never reported, a method is public
+  when a public subclass inherits it or it overrides a public method, and a
+  package folder scanned on its own counts as a library.
+- Faster: the whole standard library scans in 47 s instead of 63 s.
 - Tested on Windows.
+
+### Fixed
+- When a dead method was found before its class, the method's references
+  could be subtracted twice, making a live helper look dead.
 
 ## 0.1.0
 

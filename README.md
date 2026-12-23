@@ -41,10 +41,10 @@ python -m venv .venv
 | Check | Fixed by |
 |---|---|
 | Unused imports | `clean` |
-| Unreachable code | `clean` |
+| Unreachable code, after `return`, `raise`, `break`, `continue` or a `while True:` with no `break` | `clean` |
 | Unused local variables | `clean` when the value has no side effects, otherwise review |
-| Unused functions, classes and constants, including chains of dead code | `clean --aggressive` |
-| Unused arguments | review |
+| Unused functions, methods, classes and constants, including nested functions, test helpers no test calls, and chains of dead code | `clean --aggressive` |
+| Unused arguments, including `**kwargs`, and method arguments when no other class has the method | review |
 | Commented-out code | review |
 | Duplicate functions | review |
 | Files never imported | review |
@@ -140,9 +140,17 @@ Put `# codebroom: ignore` on a line, or on the line above, to keep it.
 - `--aggressive --apply` requires `--test`. Tests run before and after; if they
   fail after, every file is put back.
 - A name counts as used if it appears anywhere: code, strings, config files or
-  templates. Decorated functions, methods of subclasses, protocol methods
-  (`read`, `keys`, `__len__`...), `__all__`, and names frameworks find by
-  convention (Django, pytest, IPython, asv) are left alone.
+  templates. Docstrings don't count, unless they hold doctests. `self.save()`
+  inside a class with its own `save` counts for that class only.
+- Left alone: functions with decorators that register them (routes, fixtures,
+  tasks), methods that a class from another package could call, protocol
+  methods (`read`, `keys`, `__len__`...), `Protocol` interfaces and abstract
+  methods, names in `__all__`, names the code finds by prefix
+  (`getattr(self, f"cmd_{verb}")`), and names frameworks find by convention
+  (Django, pytest, IPython, asv). Decorators that only wrap, like `@dataclass`
+  and `@lru_cache`, don't hide dead code.
+- A project module imported for its side effects, like Django's
+  `from . import signals`, is never removed automatically.
 
 ## Installed packages
 
