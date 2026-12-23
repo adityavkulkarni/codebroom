@@ -1,4 +1,7 @@
 import ast
+import os
+import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -55,6 +58,88 @@ def test_slow_spots_have_fixes(algos):
     assert "chain" in notes["flatten"]
     assert "min()" in notes["smallest"]
     assert "fib_cached" not in notes and "has_duplicates_fast" not in notes
+
+
+def test_a_string_set_afresh_each_time_round_is_not_built_up():
+    found = results("""
+        def labels(rows):
+            out = []
+            for r in rows:
+                name = str(r)
+                if r:
+                    name += "!"
+                out.append(name)
+            return out
+
+        def joined(rows):
+            text = ""
+            for r in rows:
+                text += str(r)
+            return text
+
+        def set_in_another_loop(rows):
+            for r in rows:
+                s = ""
+            for r in rows:
+                s += str(r)
+            return s
+    """)
+
+    def says_join(name):
+        return any("join" in m for _, _, m in found[name].notes)
+
+    assert not says_join("labels")
+    assert says_join("joined") and says_join("set_in_another_loop")
+
+
+def test_odd_literal_arguments_do_not_stop_the_analysis():
+    found = results("""
+        from itertools import combinations, permutations, product
+
+        def odd(xs):
+            a = list(permutations(xs, None))
+            b = list(combinations(xs, "2"))
+            c = list(product(xs, repeat=None))
+            d = len(xs) ** 1e309
+            return a, b, c, d
+    """)
+    assert found["odd"].time
+
+
+def test_a_function_it_cannot_follow_is_marked_and_the_rest_still_analysed(monkeypatch):
+    from codebroom import complexity
+    real = complexity.Walk.run
+
+    def run(self):
+        if self.fn.name == "odd":
+            raise RecursionError("too deep")
+        return real(self)
+
+    monkeypatch.setattr(complexity.Walk, "run", run)
+    found = results("""
+        def odd(xs):
+            return sorted(xs)
+
+        def caller(xs):
+            return odd(xs) + [x for x in xs]
+    """)
+    assert found["odd"].time == "?" and "RecursionError" in found["odd"].assumptions[0]
+    assert found["caller"].time == "O(n)"
+    assert any("couldn't follow odd" in a for a in found["caller"].assumptions)
+
+
+def test_the_estimate_and_its_letters_are_the_same_whatever_the_hash_seed():
+    code = textwrap.dedent("""
+        import ast
+        from codebroom.complexity import analyze
+        src = "def drain(a, b, c, d, e, f):\\n    while a or b or c or d or e or f:\\n        a.pop()\\n"
+        r = analyze({"m.py": ast.parse(src)})[0]
+        print(r.time, r.space, r.legend)
+    """)
+    seen = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                           env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout
+            for seed in range(6)}
+    assert len(seen) == 1, seen
 
 
 def test_reasons_point_at_lines(algos):

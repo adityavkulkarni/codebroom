@@ -231,6 +231,13 @@ def _walk(nodes):
             stack.extend(ast.iter_child_nodes(n))
 
 
+def _whole(node):
+    """The value of a literal whole number like `2`, or None for anything else."""
+    if isinstance(node, ast.Constant) and type(node.value) is int and node.value >= 0:
+        return node.value
+    return None
+
+
 def _name(node):
     return node.id if isinstance(node, ast.Name) else node.attr if isinstance(
         node, ast.Attribute) else None
@@ -336,6 +343,7 @@ class Func:
     recursion: str = ""
     amortized: bool = False
     state: int = 0  # 0 not analysed, 1 in progress, 2 done
+    failed: str = ""  # why the analysis couldn't follow it, if it couldn't
     calls: dict = field(default_factory=dict)  # id(callee) -> (callee, only guessed by name)
 
     @property
@@ -493,7 +501,12 @@ class Analyzer:
             return None  # calls back into a function still being analysed
         if fn.state == 0:
             fn.state = 1
-            Walk(self, fn).run()
+            try:
+                Walk(self, fn).run()
+            except Exception as e:  # noqa: BLE001 - one odd function shouldn't stop the rest
+                fn.failed = f"{type(e).__name__}: {e}"
+                fn.time, fn.space, fn.notes, fn.calls = Cost(), Cost(), [], {}
+                fn.assumptions = [f"codebroom couldn't follow this function ({fn.failed})"]
             fn.state = 2
         return fn
 
@@ -512,6 +525,7 @@ class Var:
     elem: Cost | None = None
     shrink: tuple | None = None  # (how, param): how this value was cut from a parameter
     half: bool = False           # a midpoint, like (lo + hi) // 2
+    loops: tuple = ()            # the loop statements it was last assigned inside
 
 
 def zero():
@@ -563,6 +577,7 @@ class Walk:
         for self.final in (False, True):
             self.learned = dict(self.grown) if self.final else {}
             self.env, self.loops, self.rec = {}, [], []
+            self.inside = []  # the for and while statements being walked, outermost first
             self.once, self.loopvars, self.bounded = Cost(), set(), set()
             self.env = self.params()
             self.bounds()
@@ -621,7 +636,9 @@ class Walk:
             n = self.size(s.iter).because(s.lineno, f"loop over {_text(s.iter)}")
             self.bind(s.target, s.iter)
             self.loops.append(n)
+            self.inside.append(s)
             t, a, g = self.block(s.body)
+            self.inside.pop()
             self.loops.pop()
             te, ae, ge = self.block(s.orelse)
             return t0 + n * t + te, a0 + a + ae, n * g + ge
@@ -629,8 +646,10 @@ class Walk:
             n = self.while_runs(s)
             tc, ac, _ = self.expr(s.test)
             self.loops.append(n)
+            self.inside.append(s)
             t, a, g = self.block(s.body)
             tc2, _, _ = self.expr(s.test)
+            self.inside.pop()
             self.loops.pop()
             te, ae, ge = self.block(s.orelse)
             return n * (t + tc2) + tc + te, a + ac + ae, n * g + ge
@@ -684,7 +703,9 @@ class Walk:
         name = _name(s.target) if isinstance(s.target, ast.Name) else None
         v = self.var(name) if name else None
         if isinstance(s.op, ast.Add) and v and v.kind in ("list", "str"):
-            if v.kind == "str" and self.loops and name not in self.loopvars:
+            here = self.here()
+            afresh = here and v.loops[:len(here)] == here  # set again each time round
+            if v.kind == "str" and self.loops and name not in self.loopvars and not afresh:
                 self.note(s, f"`{name} += ...` in a loop copies the string each time and can be "
                              f"O(n^2). Collect the parts in a list and `''.join()` them once.")
             add = self.size(s.value)
@@ -702,7 +723,7 @@ class Walk:
                 if v is not None:
                     self.assign(t, v)
                 elif isinstance(t, ast.Name):
-                    self.env[t.id] = Var(self.sym(t.id, f"size of {t.id}"))
+                    self.env[t.id] = Var(self.sym(t.id, f"size of {t.id}"), loops=self.here())
             return
         if isinstance(target, ast.Subscript):
             base = target.value
@@ -714,13 +735,16 @@ class Walk:
         name = target.id
         if isinstance(value, ast.Name) and self.var(value.id):
             old = self.var(value.id)
-            self.env[name] = Var(old.size, old.kind, old.elem, old.shrink, old.half)
+            self.env[name] = Var(old.size, old.kind, old.elem, old.shrink, old.half, self.here())
             return
         size = self.size(value) + self.learned.get(name, Cost())
         half = _is_midpoint(value) or isinstance(value, ast.BinOp) and isinstance(
             value.op, (ast.FloorDiv, ast.RShift))
         self.env[name] = Var(size, kind or self.kind(value), self.elem(value),
-                             self.cut(value), half)
+                             self.cut(value), half, self.here())
+
+    def here(self):
+        return tuple(map(id, self.inside))
 
     def bind(self, target, it):
         """Variables set by `for target in it`."""
@@ -841,7 +865,8 @@ class Walk:
             if isinstance(op, ast.Mult):
                 return left * right
             if isinstance(op, ast.Pow):
-                if isinstance(e.right, ast.Constant) and isinstance(e.right.value, (int, float)):
+                if isinstance(e.right, ast.Constant) and isinstance(e.right.value, (int, float)) \
+                        and math.isfinite(e.right.value):
                     return left.power(Fraction(e.right.value).limit_denominator(8))
                 return right.grow(1) if left.constant else left
             if isinstance(op, ast.LShift):
@@ -898,19 +923,19 @@ class Walk:
         if recv is not None and f in ("items", "keys", "values", "copy", "split", "splitlines",
                                       "lower", "upper", "strip", "replace", "encode", "decode"):
             return self.size(recv)
-        if f == "combinations" and len(args) == 2 and isinstance(args[1], ast.Constant):
-            return self.size(args[0]).power(args[1].value)
+        if f == "combinations" and len(args) == 2 and _whole(args[1]) is not None:
+            return self.size(args[0]).power(_whole(args[1]))
         if f == "permutations" and args:
-            if len(args) == 2 and isinstance(args[1], ast.Constant):
-                return self.size(args[0]).power(args[1].value)
+            if len(args) == 2 and _whole(args[1]) is not None:
+                return self.size(args[0]).power(_whole(args[1]))
             return self.size(args[0]).grow(2)
         if f == "product" and args:
             n = Cost()
             for a in args:
                 n = n * self.size(a)
             for kw in e.keywords:
-                if kw.arg == "repeat" and isinstance(kw.value, ast.Constant):
-                    n = n.power(kw.value.value)
+                if kw.arg == "repeat" and _whole(kw.value) is not None:
+                    n = n.power(_whole(kw.value))
             return n
         if f == "chain":
             n = Cost()
@@ -1078,6 +1103,9 @@ class Walk:
             for k, v in self.fn.desc.items():
                 target.desc.setdefault(k, v)
         done = self.an.summary(target)
+        if done is not None and done.failed:
+            self.assume(f"codebroom couldn't follow {target.name}, so its cost isn't counted")
+            return _three()
         if done is None:
             self.assume(f"{self.fn.name} and {target.name} call each other; "
                         "the cycle is counted once")
@@ -1217,7 +1245,9 @@ class Walk:
 
     # loops whose length isn't written down --------------------------------------
     def while_runs(self, w):
-        names = {n.id for n in ast.walk(w.test) if isinstance(n, ast.Name)}
+        # in the order they appear: their sizes are added up below, and a set's order would
+        # change from run to run with Python's hash seed
+        names = list(dict.fromkeys(n.id for n in ast.walk(w.test) if isinstance(n, ast.Name)))
         mids = {t.id for n in _walk(w.body) if isinstance(n, ast.Assign) and _is_midpoint(n.value)
                 for t in n.targets if isinstance(t, ast.Name)}
         mids |= {k for k, v in self.env.items() if v.half}
@@ -1528,7 +1558,7 @@ def analyze(trees):
     out = []
     for fn in Analyzer(trees).run():
         names = _names(fn)
-        time, space = show(fn.time, names), show(fn.space, names)
+        time, space = ("?", "?") if fn.failed else (show(fn.time, names), show(fn.space, names))
         letters = set(re.findall(r"\b[a-z]\b", re.sub(r"log|sqrt", " ", time + space)))
         legend = {names[s]: fn.desc.get(s, s) for s in names if names[s] in letters
                   and not (names[s] == s and fn.desc.get(s, s) == s)}

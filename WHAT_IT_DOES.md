@@ -208,9 +208,10 @@ other than the current one, for example `codebroom scan path/to/project`.
 - **requests, HTTPie, Rich, Click, HTTPX:** a handful of unused imports,
   arguments and constants each, and a few slow spots such as `x in list` inside
   a loop.
-- **Python's standard library:** 14,311 functions in 593 files analysed for
-  complexity in about 16 seconds, with no errors. A full `scan` of it,
-  tests included, takes 47 seconds. It found real leftovers, for example
+- **Python's standard library:** all of Python 3.14's, tests included: 60,736
+  functions in 2,232 files analysed for complexity in about 75 seconds, with no
+  errors, and the same result whatever Python's hash seed. A full `scan` of it
+  takes 47 seconds. It found real leftovers, for example
   `tkinter`'s `BaseWidget._do` (marked "XXX Obsolete" and never called), and
   `_ascii_split` in `email.header`, which never reads its `splitchars`
   parameter because it uses `self._splitchars` instead.

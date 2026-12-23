@@ -218,8 +218,8 @@ What that means:
   codebroom finds 42 of 42 with no false alarms, but its rules were tuned there, so that
   score is optimistic.
 
-It also runs cleanly on HTTPie and the whole standard library (593 files, 14,311 functions
-analysed for complexity with no errors).
+It also runs cleanly on HTTPie and on Python 3.14's whole standard library, tests included:
+60,736 functions in 2,232 files analysed for complexity, with no errors.
 
 ## Licence
 
