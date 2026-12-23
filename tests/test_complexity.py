@@ -156,3 +156,28 @@ def test_complexity_json(capsys):
     data = {d["name"]: d for d in json.loads(capsys.readouterr().out)}
     assert data["merge_sort"]["time"] == "O(n log n)"
     assert data["fib"]["notes"]
+
+
+def test_calls_are_recorded_once_and_name_matches_are_marked():
+    got = results("""
+        def g(x):
+            return x
+
+        def f(xs):
+            return [g(x) for x in xs] + [g(1)]
+
+        class Store:
+            def stash_row(self, row):
+                return self.check(row)
+
+            def check(self, row):
+                return row
+
+        def keep(store, row):
+            return store.stash_row(row)
+    """)
+    calls = {name: [(c["name"], c["guessed"]) for c in r.calls] for name, r in got.items()}
+    assert calls["f"] == [("g", False)]                    # twice in the code, once here
+    assert calls["Store.stash_row"] == [("Store.check", False)]
+    assert calls["keep"] == [("Store.stash_row", True)]    # only matched by its name
+    assert calls["g"] == [] and got["f"].calls[0]["line"] == 2

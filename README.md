@@ -14,7 +14,7 @@ codebroom clean --aggressive --apply --test "pytest -q"
                                # and undo everything if the tests fail
 codebroom complexity           # Big-O time and space of every function, with reasons
 codebroom bench algos.py:fib   # time a function on growing inputs and fit its Big-O
-codebroom report               # all of it as one HTML page
+codebroom report               # all of it as one HTML page, with a call graph
 ```
 
 No dependencies. Python 3.11+ on Windows, macOS and Linux. Nothing is imported or

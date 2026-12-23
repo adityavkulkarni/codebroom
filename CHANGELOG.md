@@ -14,8 +14,9 @@
   in a loop, and recursion that is exponential without a cache.
 - `codebroom bench file.py:function`: runs a function on growing inputs in a
   separate process and fits the timings to a Big-O curve.
-- `codebroom report`: one self-contained HTML page with every finding and the
-  complexity table.
+- `codebroom report`: one self-contained HTML page with every finding, the
+  complexity table, and a call graph: pick a function to see what calls it and
+  what it calls, with unused functions and dead chains marked.
 - New checks: unused local variables, unused arguments, unused module
   constants (including dead chains through them).
 - Dead-code checks now also cover methods of classes whose ancestors are all

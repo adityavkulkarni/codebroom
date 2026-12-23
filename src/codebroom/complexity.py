@@ -336,6 +336,7 @@ class Func:
     recursion: str = ""
     amortized: bool = False
     state: int = 0  # 0 not analysed, 1 in progress, 2 done
+    calls: dict = field(default_factory=dict)  # id(callee) -> (callee, only guessed by name)
 
     @property
     def line(self):
@@ -558,7 +559,7 @@ class Walk:
     # entry point --------------------------------------------------------------
     def run(self):
         fn = self.fn
-        fn.notes, fn.assumptions = [], []
+        fn.notes, fn.assumptions, fn.calls = [], [], {}
         for self.final in (False, True):
             self.learned = dict(self.grown) if self.final else {}
             self.env, self.loops, self.rec = {}, [], []
@@ -1061,6 +1062,9 @@ class Walk:
         target, guessed = self.an.resolve(self.fn, c)
         if guessed and target is not None and (target is self.fn or target.cls == self.fn.cls):
             target = None  # obj.method() on some other object: not a call we can pin down
+        if target is not None and self.final:
+            known = self.fn.calls.get(id(target))
+            self.fn.calls[id(target)] = (target, guessed and (known is None or known[1]))
         if target is self.fn:
             self.rec.append((c, bool(self.loops)))
             return _three()
@@ -1501,6 +1505,7 @@ class Result:
     cyclomatic: int
     nesting: int
     notes: list
+    calls: list = field(default_factory=list)  # {"file", "line", "name", "guessed"} per callee
 
 
 def _names(fn):
@@ -1532,7 +1537,9 @@ def analyze(trees):
         out.append(Result(
             fn.name, fn.file, fn.line, fn.node.end_lineno, time, space, fn.time.rank(), [f"line {ln}: {txt}" for ln, txt in why],
             legend, list(fn.assumptions), fn.confidence, fn.recursion, cyclomatic(fn.node),
-            nesting(fn.node), list(fn.notes)))
+            nesting(fn.node), list(fn.notes),
+            [{"file": t.file, "line": t.line, "name": t.name, "guessed": g}
+             for t, g in fn.calls.values()]))
     return out
 
 

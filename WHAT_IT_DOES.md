@@ -193,7 +193,7 @@ codebroom can't tell that it broke.
 | `codebroom complexity --function NAME` | Explain one function's estimate |
 | `codebroom complexity --max "O(n^2)" --check` | Fail if a function is slower than a limit |
 | `codebroom bench file.py:function` | Measure a function's growth by running it |
-| `codebroom report` | Write everything to one HTML page |
+| `codebroom report` | Write everything to one HTML page, with a call graph that marks dead code |
 | `codebroom run app.py` | See how much installed package code a script really runs |
 | `codebroom slim app.py out` | Experimental: copy only the package code a script can reach |
 

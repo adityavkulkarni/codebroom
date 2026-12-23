@@ -1,3 +1,5 @@
+import json
+import re
 import subprocess
 import sys
 
@@ -233,6 +235,27 @@ def test_html_report(tmp_path):
     assert main(["report", str(tmp_path), "-o", str(out)]) == 0
     page = out.read_text("utf-8")
     assert "<table id=findings>" in page and "O(n log n)" in page and "min()" in page
+
+
+def test_html_report_call_graph_marks_dead_code_and_chains(tmp_path):
+    (tmp_path / "a.py").write_text("def old():\n    return helper()\n\n\n"
+                                   "def helper():\n    return 1\n\n\n"
+                                   "def live():\n    return 2\n\n\nprint(live())\n")
+    out = tmp_path / "r.html"
+    assert main(["report", str(tmp_path), "-o", str(out)]) == 0
+    page = out.read_text("utf-8")
+    graph = json.loads(re.search(r"<script type=\"application/json\" id=cg-data>(.*?)</script>",
+                                 page, re.S)[1])
+    names = [n[0] for n in graph["nodes"]]
+    assert {n[0]: graph["status"][n[4]] for n in graph["nodes"]} == {
+        "old": "unused", "helper": "dead chain", "live": ""}
+    assert [(names[a], names[b], guessed) for a, b, guessed in graph["calls"]] == [
+        ("old", "helper", 0)]
+
+
+def test_report_data_cannot_close_its_script_element():
+    from codebroom.report import _json
+    assert "</" not in _json({"name": "</script><script>alert(1)</script>"})
 
 
 # -- accuracy: cases from the benchmark corpus and real projects -------------------------
