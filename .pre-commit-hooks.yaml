@@ -1,0 +1,29 @@
+# Use from another repository's .pre-commit-config.yaml:
+#   - repo: https://github.com/adityavkulkarni/codebroom
+#     rev: v0.2.0
+#     hooks:
+#       - id: codebroom
+- id: codebroom
+  name: codebroom (unused code)
+  description: Find unused imports, unreachable code and other leftovers in the files you changed.
+  entry: codebroom scan --fail-on safe --only
+  language: python
+  types: [python]
+  pass_filenames: true
+  require_serial: true
+- id: codebroom-strict
+  name: codebroom (unused code, strict)
+  description: Fail on every finding in the files you changed, not only the ones clean can fix.
+  entry: codebroom scan --fail-on any --only
+  language: python
+  types: [python]
+  pass_filenames: true
+  require_serial: true
+- id: codebroom-complexity
+  name: codebroom (complexity limit)
+  description: Fail if a function is slower than max-complexity in [tool.codebroom].
+  entry: codebroom complexity --check
+  language: python
+  types: [python]
+  pass_filenames: false
+  require_serial: true

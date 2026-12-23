@@ -1045,7 +1045,7 @@ class Walk:
         if kind is None:
             self.assume(f"`in {what}` is O(n), assuming {what} is a list "
                         f"(O(1) if it is a set or dict)")
-        elif self.loops and kind == "list":
+        elif self.loops and kind == "list" and isinstance(right, (ast.Name, ast.Attribute)):
             self.note(compare, f"`{_text(compare, 50)}` scans the list {what} each time: "
                                f"O(n) per check inside a loop. A set makes each check O(1).")
         return n.because(compare.lineno, f"`{_text(compare)}` scans {what}")
@@ -1495,11 +1495,7 @@ class Result:
 
 
 def _names(fn):
-    syms = []
-    for c in (fn.time, fn.space):
-        for s in c.symbols():
-            if s not in syms:
-                syms.append(s)
+    syms = list(dict.fromkeys(s for c in (fn.time, fn.space) for s in c.symbols()))
     order = sorted(syms, key=lambda s: (fn.params.index(s) if s in fn.params else 99,
                                         syms.index(s)))
     names, free = {}, list(LETTERS)

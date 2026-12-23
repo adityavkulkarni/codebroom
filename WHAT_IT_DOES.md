@@ -1,18 +1,22 @@
 # What codebroom does
 
-codebroom finds code your Python project doesn't need and removes it safely.
-If removing something breaks your tests, it puts everything back.
+codebroom does two jobs for a Python project:
+
+1. It finds code the project doesn't need and removes it safely. If removing
+   something breaks your tests, it puts everything back.
+2. It estimates how the time and memory of every function grow with the size of
+   its input (its Big-O complexity), points at the lines that make it slow, and
+   says what to write instead.
 
 ## The problem
 
 Projects collect leftovers: imports nobody uses, functions nothing calls,
-commented-out blocks, the same helper written twice. They make a project harder
-to read, but deleting them by hand is slow and risky.
+commented-out blocks, the same helper written twice. They also collect slow
+spots that are easy to miss in review, like checking `x in some_list` inside a
+loop. Both make a project harder to work on, and fixing them by hand is slow and
+risky.
 
-codebroom does it in two steps: **scan** shows what can go, and **clean**
-removes it.
-
-## Example
+## Example: leftovers
 
 `examples/messy/shop.py` starts like this:
 
@@ -57,17 +61,45 @@ unreachable code (1, 1 safe to auto-fix)
 `_apply_discount` is called, but only by `old_total`, which nothing calls.
 codebroom follows chains like this, so it reports both.
 
+## Example: slow code
+
+`examples/slow/algos.py` has textbook algorithms, some written slowly on purpose:
+
+```python
+def has_duplicates(items):
+    seen = []
+    for x in items:
+        if x in seen:
+            return True
+        seen.append(x)
+    return False
+```
+
+`codebroom complexity examples/slow` reports, among others:
+
+```
+  time        space   cc  function         where
+  O(n^2)      O(n)     3  has_duplicates   algos.py:17   (n = size of items)
+                          line 19: loop over items > line 20: `x in seen` scans seen
+```
+
+and, under "slow spots": `x in seen` scans the list each time; a set makes each
+check O(1). With `seen = set()` the same function is O(n).
+
 ## What it looks for
 
 | Finding | Meaning | Who removes it |
 |---|---|---|
 | Unused import | Imported, never used in that file | `clean` |
 | Unreachable code | Sits after a `return`, `raise`, `break` or `continue` | `clean` |
-| Unused function or class | Nothing in the project mentions its name | `clean --aggressive` |
+| Unused variable | A local variable that is set but never read | `clean` if its value has no side effects, otherwise you |
+| Unused function, class or constant | Nothing in the project mentions its name | `clean --aggressive` |
+| Unused argument | A parameter the function never reads | You |
 | Commented-out code | Two or more comment lines that are really code | You |
 | Duplicate function | Same arguments and body as another function | You |
 | File never imported | A module in a package that nothing refers to | You |
 | Unused dependency | Listed in your requirements, never imported | You |
+| Slow code | A pattern with a simple, faster alternative | You |
 | Public name | Unused inside a library, but its users may need it | You |
 
 A few unused imports and unreachable blocks are also left for you, when removing
@@ -75,26 +107,60 @@ them could change how the program behaves.
 
 ## How it works
 
-1. **Read.** It parses every Python file into a syntax tree. `scan` never
-   imports or runs your code.
+1. **Read.** It parses every Python file into a syntax tree. `scan`,
+   `clean` and `complexity` never import or run your code.
 2. **Collect mentions.** It records every name used in code, strings, config
    files and templates.
 3. **Compare.** A function whose name appears nowhere else is reported. Its own
    mentions are then ignored, and the check repeats to find dead chains.
 4. **Clean.** Edits are made in memory first. It re-scans after each pass,
    because removing a function can leave an import unused. An edit that would
-   leave a file with invalid syntax is dropped.
+   leave a file with invalid syntax is dropped, and the blank lines a removal
+   leaves behind are tidied.
 5. **Prove it.** With `--test`, your test command runs before and after. If it
    fails afterwards, every file is restored.
+
+## How the complexity estimate works
+
+Each function gets a cost, built up from its code:
+
+- A loop multiplies the cost of its body by how many times it runs. That's
+  worked out from what it loops over: `for x in items` runs once per item,
+  `range(i, n)` up to n times, `while lo <= hi` with `mid = (lo + hi) // 2` about
+  log n times.
+- Built-ins have known costs: `sorted` is O(n log n), `x in a_list` is O(n) but
+  `x in a_set` is O(1), `list.insert(0, x)` is O(n), `heapq.heappush` is
+  O(log n).
+- A call to another function in your project adds that function's cost, with
+  its sizes replaced by the caller's.
+- A function that calls itself is solved like a textbook recurrence: once on
+  `n - 1` is O(n) levels deep, twice on `n - 1` is O(2^n), twice on half the
+  input is O(n log n) (the master theorem). With `@functools.cache`, or a
+  "visited" set, each input is solved once.
+- Each different input size gets its own letter, so a loop over `orders` inside
+  a loop over `customers` is O(n*m), not O(n^2).
+
+Space is estimated the same way: what the function builds (lists, sets, copies,
+slices) plus how deep its recursion goes.
+
+Every estimate lists the lines it came from. When it had to guess (a `while`
+loop whose length it can't tell, a container it assumes is a list), it says so
+and marks the estimate with `~`.
+
+`codebroom bench file.py:function` checks an estimate by measuring. It runs the
+function in a separate process on inputs of growing size, times each one, and
+fits the times to O(1), O(log n), O(n), O(n log n), O(n^2), O(n^3) and O(2^n).
 
 ## How it avoids breaking things
 
 - `clean` shows a preview unless you add `--apply`.
 - It refuses to write outside a git repository, or over uncommitted changes in
   the files it would edit, unless you add `--force`.
-- Removing functions and classes for real requires `--test`.
-- When unsure, it keeps the code. It doesn't report most decorated functions
-  (such as web routes), or methods of classes that inherit from another class.
+- Removing functions, classes and constants for real requires `--test`.
+- When unsure, it keeps the code. It doesn't report decorated functions (such as
+  web routes), methods of classes that inherit from another class, methods that
+  are part of a protocol (`read`, `keys`, `__len__`), names in `__all__`, or
+  files a framework finds by name (Django's `admin.py`, pytest's `conftest.py`).
 
 The undo is only as good as your tests. If they don't cover something,
 codebroom can't tell that it broke.
@@ -105,22 +171,32 @@ codebroom can't tell that it broke.
 |---|---|
 | `codebroom scan` | See what can go |
 | `codebroom scan --all` | List every finding |
-| `codebroom scan --json` | Feed results to another tool |
+| `codebroom scan --format json\|sarif\|github` | Feed results to another tool, code scanning or pull request annotations |
+| `codebroom scan --update-baseline` | Accept today's findings; later scans with `--baseline` show only new ones |
 | `codebroom clean` | Preview the safe fixes |
 | `codebroom clean --apply` | Write the safe fixes |
-| `codebroom clean --aggressive --apply --test "pytest -q"` | Also remove unused functions and classes, with undo |
+| `codebroom clean --aggressive --apply --test "pytest -q"` | Also remove unused functions, classes and constants, with undo |
+| `codebroom complexity` | Estimate the time and space of every function |
+| `codebroom complexity --function NAME` | Explain one function's estimate |
+| `codebroom complexity --max "O(n^2)" --check` | Fail if a function is slower than a limit |
+| `codebroom bench file.py:function` | Measure a function's growth by running it |
+| `codebroom report` | Write everything to one HTML page |
 | `codebroom run app.py` | See how much installed package code a script really runs |
 | `codebroom slim app.py out` | Experimental: copy only the package code a script can reach |
 
-Add a folder after `scan` or `clean` to check somewhere other than the current
-one, for example `codebroom scan path/to/project`.
+Add a folder after `scan`, `clean`, `complexity` or `report` to check somewhere
+other than the current one, for example `codebroom scan path/to/project`.
 
 ## Results so far
 
-- **Flask:** removed one unused helper and some unreachable code. All 494 of
-  Flask's tests still passed.
-- **requests:** nothing it considered safe to remove.
-- **HTTPie:** one unused import found.
+- **Flask:** one unused private helper, `_path_is_ancestor`, and some
+  unreachable code. An earlier `--aggressive` clean kept all 494 of Flask's
+  tests passing.
+- **requests, HTTPie, Rich, Click, HTTPX:** a handful of unused imports,
+  arguments and constants each, and a few slow spots such as `x in list` inside
+  a loop.
+- **Python's standard library:** 14,311 functions in 593 files analysed for
+  complexity in about 16 seconds, with no errors.
 
 These are well-kept projects, so small numbers are expected.
 
@@ -130,9 +206,11 @@ These are well-kept projects, so small numbers are expected.
   like this. Review the findings and use `--test`.
 - Name matching is cautious: an unused `save()` is missed if anything else in
   the project mentions `save`.
-- It has no special rules for Django, FastAPI or Celery.
-- It doesn't check unused variables, arguments or constants.
-- It can leave extra blank lines. Run your formatter afterwards.
-- It needs Python 3.11+ (3.12+ for `run`) and hasn't been run on Windows yet.
+- Complexity estimates can't see inside other packages (their calls count as
+  O(1)), can't tell how long most `while True` loops run, and assume a
+  container is a list unless the code shows otherwise. They describe the worst
+  case of the code as written; amortised costs (like a "visited" set shared
+  across calls) are only partly handled.
+- It can't tell that a numeric loop like Newton's method converges quickly.
 
 Setup steps are in [README.md](README.md).

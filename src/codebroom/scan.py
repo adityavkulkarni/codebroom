@@ -130,10 +130,10 @@ def is_discovered(file):
     return is_test(file) or bool({"benchmarks", "benchmark"} & set(parts[:-1]))
 
 
-def references(tree):
+def references(tree, nodes=None):
     """Count every name a piece of code mentions, including inside strings."""
     out = Counter()
-    for n in ast.walk(tree):
+    for n in nodes if nodes is not None else ast.walk(tree):
         if isinstance(n, ast.Name):
             out[n.id] += 1
         elif isinstance(n, ast.Attribute):
@@ -145,15 +145,6 @@ def references(tree):
         elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 200:
             out.update(set(WORD.findall(n.value)))
     return out
-
-
-def blocks(tree):
-    """Yield (parent, list of statements) for every block of code."""
-    for n in ast.walk(tree):
-        for field in ("body", "orelse", "finalbody"):
-            block = getattr(n, field, None)
-            if isinstance(block, list) and block:
-                yield n, block
 
 
 def own_scope(fn):
@@ -235,6 +226,24 @@ class Project:
         self.django = any("django" in s for s in sources.values()) or "INSTALLED_APPS" in \
             self.text_words
         self._complexity = None
+        self._nodes, self._blocks = {}, {}
+
+    def all(self, tree):
+        """Every node of a file's tree; walked once, since every check needs it."""
+        key = id(tree)
+        if key not in self._nodes:
+            self._nodes[key] = list(ast.walk(tree))
+        return self._nodes[key]
+
+    def blocks(self, tree):
+        """(parent, list of statements) for every block of code in a file."""
+        key = id(tree)
+        if key not in self._blocks:
+            self._blocks[key] = [(n, b) for n in self.all(tree)
+                                 for b in (getattr(n, f, None) for f in ("body", "orelse",
+                                                                       "finalbody"))
+                                 if isinstance(b, list) and b]
+        return self._blocks[key]
 
     @staticmethod
     def _all(tree):
@@ -308,18 +317,18 @@ class Project:
             return []
         tree, lines, out = self.trees[file], self.lines[file], []
         stem = Path(file).stem
-        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-        for n in ast.walk(tree):
+        used = {n.id for n in self.all(tree) if isinstance(n, ast.Name)}
+        for n in self.all(tree):
             if isinstance(n, ast.Constant) and isinstance(n.value, str):
                 used |= set(WORD.findall(n.value))
         used |= self.exported[file] or set()
-        in_try = {id(c) for n in ast.walk(tree) if isinstance(n, ast.Try) for c in ast.walk(n)}
+        in_try = {id(c) for n in self.all(tree) if isinstance(n, ast.Try) for c in ast.walk(n)}
         # a file importing names only so other files can use them is a re-export
         # shim (like compat.py); its other unused imports may be deliberate too
         shim = any(self.reexported(stem, a.asname or a.name)
                    and (a.asname or a.name) not in used
-                   for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names)
-        for _, block in blocks(tree):
+                   for n in self.all(tree) if isinstance(n, ast.ImportFrom) for a in n.names)
+        for _, block in self.blocks(tree):
             for n in block:
                 if not isinstance(n, (ast.Import, ast.ImportFrom)) or id(n) in in_try:
                     continue
@@ -333,7 +342,7 @@ class Project:
                         and not self.reexported(stem, a.asname or a.name)]
                 if not dead:
                     continue
-                keep = [a for a in n.names if a not in dead]
+                keep = [a for a in n.names if all(a is not d for d in dead)]
                 edit = removal(block, [n], lines)
                 if edit and keep:
                     if "#" in text:
@@ -365,7 +374,7 @@ class Project:
         if not hasattr(self, "_reexports"):
             self._reexports = set()
             for tree in self.trees.values():
-                for n in ast.walk(tree):
+                for n in self.all(tree):
                     if isinstance(n, ast.ImportFrom):
                         mod = (n.module or "").split(".")[-1]
                         self._reexports |= {(mod, a.name) for a in n.names}
@@ -379,7 +388,7 @@ class Project:
 
     def unreachable(self, file):
         out = []
-        for _, block in blocks(self.trees[file]):
+        for _, block in self.blocks(self.trees[file]):
             for i, n in enumerate(block[:-1]):
                 if isinstance(n, STOPS):
                     dead = block[i + 1:]
@@ -400,7 +409,7 @@ class Project:
     def commented(self, file):
         out, run = [], []
         lines = self.lines[file]
-        in_string = {i for n in ast.walk(self.trees[file])
+        in_string = {i for n in self.all(self.trees[file])
                      if isinstance(n, ast.Constant) and isinstance(n.value, str)
                      for i in range(n.lineno, n.end_lineno + 1) if n.end_lineno > n.lineno}
         for i, line in enumerate([*lines, ""], 1):
@@ -429,8 +438,8 @@ class Project:
         if is_discovered(file):
             return []  # tests often keep a result only to show the call works
         tree, lines, out = self.trees[file], self.lines[file], []
-        owner = {id(s): b for _, b in blocks(tree) for s in b}
-        for fn in ast.walk(tree):
+        owner = {id(s): b for _, b in self.blocks(tree) for s in b}
+        for fn in self.all(tree):
             if not isinstance(fn, FUNC):
                 continue
             loads, declared, dynamic = set(), set(), False
@@ -473,17 +482,17 @@ class Project:
         match a signature that something else defines."""
         passed, out = set(), []
         for tree in self.trees.values():
-            called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
-            for n in ast.walk(tree):
+            called = {id(n.func) for n in self.all(tree) if isinstance(n, ast.Call)}
+            for n in self.all(tree):
                 if isinstance(n, (ast.Name, ast.Attribute)) and id(n) not in called and \
                         isinstance(n.ctx, ast.Load):
                     passed.add(n.id if isinstance(n, ast.Name) else n.attr)
         for f, tree in self.trees.items():
             if is_test(f):
                 continue
-            methods = {id(n) for c in ast.walk(tree) if isinstance(c, ast.ClassDef)
+            methods = {id(n) for c in self.all(tree) if isinstance(c, ast.ClassDef)
                        for n in c.body}
-            for fn in ast.walk(tree):
+            for fn in self.all(tree):
                 if not isinstance(fn, FUNC) or id(fn) in methods or fn.decorator_list:
                     continue
                 if fn.name.startswith("__") or fn.name in passed or _stub(fn) or \
@@ -505,12 +514,12 @@ class Project:
         """Names nothing refers to. Repeats, so chains of dead code are found."""
         refs, test_refs, cands = Counter(), Counter(), []
         for f, tree in self.trees.items():
-            (test_refs if is_test(f) else refs).update(references(tree))
+            (test_refs if is_test(f) else refs).update(references(tree, self.all(tree)))
             for name in self.exported[f] or ():
                 refs[name] += 1
             if is_discovered(f) or self.convention(f):
                 continue
-            for parent, block in blocks(tree):
+            for parent, block in self.blocks(tree):
                 for n in block:
                     if isinstance(n, (ast.Assign, ast.AnnAssign)) and parent is tree:
                         targets = getattr(n, "targets", [getattr(n, "target", None)])
@@ -571,7 +580,7 @@ class Project:
         for f, tree in self.trees.items():
             if is_test(f):
                 continue
-            for n in ast.walk(tree):
+            for n in self.all(tree):
                 if isinstance(n, FUNC):
                     body = n.body[1:] if ast.get_docstring(n, False) is not None else n.body
                     if body and body[-1].end_lineno - body[0].lineno >= 4:
@@ -588,7 +597,7 @@ class Project:
     def orphans(self):
         mentioned = set(self.text_words)
         for tree in self.trees.values():
-            for n in ast.walk(tree):
+            for n in self.all(tree):
                 if isinstance(n, ast.alias):
                     mentioned |= set(n.name.split("."))
                 elif isinstance(n, ast.ImportFrom) and n.module:
@@ -596,7 +605,7 @@ class Project:
                 elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 200:
                     mentioned |= set(WORD.findall(n.value))
         # modules found by name at run time: startswith("cmd_"), f"plugins.cmd_{name}"
-        prefixes = {w for tree in self.trees.values() for n in ast.walk(tree)
+        prefixes = {w for tree in self.trees.values() for n in self.all(tree)
                     if isinstance(n, ast.Constant) and isinstance(n.value, str)
                     and n.value.endswith("_") for w in WORD.findall(n.value[-40:])[-1:]
                     if len(w) >= 3 and w.strip("_")}
@@ -633,7 +642,7 @@ class Project:
     def imports(self):
         out = defaultdict(set)
         for f, tree in self.trees.items():
-            for n in ast.walk(tree):
+            for n in self.all(tree):
                 if isinstance(n, ast.Import):
                     for a in n.names:
                         out[a.name.split(".")[0]].add(f)

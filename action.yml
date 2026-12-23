@@ -1,0 +1,44 @@
+name: codebroom
+description: Find code your Python project doesn't need, and code that is slower than it has to be.
+author: Aditya Kulkarni
+branding:
+  icon: trash-2
+  color: green
+
+inputs:
+  path:
+    description: Folder to scan.
+    default: "."
+  fail-on:
+    description: "Fail the job on findings of this kind: never, safe or any."
+    default: safe
+  sarif:
+    description: "Also write codebroom.sarif for GitHub code scanning (upload it with github/codeql-action/upload-sarif)."
+    default: "false"
+  max-complexity:
+    description: 'Optional limit, like "O(n^2)": fail if a function is estimated to be slower.'
+    default: ""
+  args:
+    description: "Extra arguments for codebroom scan, like --baseline .codebroom-baseline.json"
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install codebroom
+      shell: bash
+      run: python -m pip install --quiet "${{ github.action_path }}"
+    - name: Scan
+      shell: bash
+      run: codebroom scan "${{ inputs.path }}" --format github --fail-on "${{ inputs.fail-on }}" ${{ inputs.args }}
+    - name: SARIF report
+      if: inputs.sarif == 'true'
+      shell: bash
+      run: codebroom scan "${{ inputs.path }}" --format sarif ${{ inputs.args }} > codebroom.sarif
+    - name: Complexity limit
+      if: inputs.max-complexity != ''
+      shell: bash
+      run: codebroom complexity "${{ inputs.path }}" --max "${{ inputs.max-complexity }}" --check
