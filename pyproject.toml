@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "codebroom"
+version = "0.1.0"
+description = "Find and remove code your Python project doesn't need."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+codebroom = "codebroom.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/codebroom"]
