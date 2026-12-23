@@ -8,15 +8,35 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import Config
+
 SKIP_DIRS = {".git", ".venv", "venv", "env", "node_modules", "__pycache__", "build",
-             "dist", ".tox", ".nox", ".eggs", "site-packages", ".mypy_cache"}
-TEXT_TYPES = {".toml", ".cfg", ".ini", ".yaml", ".yml", ".html", ".jinja", ".j2", ".json"}
+             "dist", ".tox", ".nox", ".eggs", "site-packages", ".mypy_cache", ".ruff_cache",
+             ".pytest_cache", ".hg", ".svn"}
+TEXT_TYPES = {".toml", ".cfg", ".ini", ".yaml", ".yml", ".html", ".jinja", ".jinja2", ".j2",
+              ".json", ".env", ".conf"}
 FUNC = (ast.FunctionDef, ast.AsyncFunctionDef)
 DEFS = (*FUNC, ast.ClassDef)
+SCOPES = (*DEFS, ast.Lambda)
 PLAIN = {"staticmethod", "classmethod", "property"}
 WORD = re.compile(r"[A-Za-z_]\w*")
+CONSTANT = re.compile(r"[A-Z][A-Z0-9_]*[A-Z0-9]\Z")
 PUBLIC = "public, unused inside this project"
+SLOW = "slow code"
+NOT_DEAD = {PUBLIC, SLOW}  # reported, but not counted as code that can go
 STOPS = (ast.Return, ast.Raise, ast.Continue, ast.Break)
+# folders that hold code a library doesn't ship to its users
+NOT_SHIPPED = {"examples", "example", "docs", "doc", "scripts", "benchmarks", "bench", "tools",
+               "tests", "test", "demo", "demos", "samples"}
+# names frameworks and tools call by convention
+CONVENTIONAL = {"main", "setup", "teardown", "setup_module", "teardown_module", "setup_function",
+                "teardown_function", "load_tests", "lambda_handler", "handler", "application",
+                "create_app", "app", "Command", "Meta"}
+# modules Django (and similar frameworks) find by name, without an import
+DISCOVERED = {"models", "admin", "apps", "urls", "views", "signals", "tasks", "forms",
+              "serializers", "receivers", "handlers", "wsgi", "asgi", "manage", "settings",
+              "celery", "conftest", "context_processors", "middleware", "checks", "fixtures",
+              "routers", "schema", "translation"}
 
 
 @dataclass
@@ -28,48 +48,63 @@ class Finding:
     message: str
     safe: bool = False         # can `clean` fix this without review?
     edit: tuple | None = None  # (first line, last line, replacement text)
+    name: str = ""             # the name the finding is about, if any
 
     @property
     def lines(self):
         return self.end - self.line + 1
 
 
-def load(root):
+def _skipped(rel, config):
+    return bool(SKIP_DIRS & set(rel.parts)) or any(
+        p.startswith(".") and p not in (".", "..") for p in rel.parts[:-1]) or (
+        config is not None and config.excluded(rel.as_posix()))
+
+
+def load(root, config=None):
     """Read every Python file, keeping original line endings."""
     sources, skipped = {}, []
-    for path in sorted(Path(root).rglob("*.py")):
+    root = Path(root)
+    for path in sorted(root.rglob("*.py")):
         rel = path.relative_to(root)
-        if SKIP_DIRS & set(rel.parts):
+        if _skipped(rel, config):
             continue
         try:
-            text = path.read_bytes().decode("utf-8")
+            raw = path.read_bytes()
+            text = raw.decode("utf-8-sig" if raw[:3] == b"\xef\xbb\xbf" else "utf-8")
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 ast.parse(text)
             sources[rel.as_posix()] = text
-        except (UnicodeDecodeError, SyntaxError, ValueError):
+        except (UnicodeDecodeError, SyntaxError, ValueError, OSError):
             skipped.append(rel.as_posix())
     return sources, skipped
 
 
-def load_text(root):
-    """Words in config and template files count as references."""
+def load_text(root, config=None):
+    """Words in config, template and doc files count as references."""
     words = set()
-    for path in Path(root).rglob("*"):
+    root = Path(root)
+    for path in root.rglob("*"):
         rel = path.relative_to(root)
-        if path.suffix in TEXT_TYPES and not SKIP_DIRS & set(rel.parts) and path.is_file():
+        if path.suffix in TEXT_TYPES and not _skipped(rel, config) and path.is_file():
             if path.stat().st_size < 1_000_000:
                 words |= set(WORD.findall(path.read_text("utf-8", "ignore")))
     return words
 
 
-def is_library(root):
+def is_library(root, config=None):
     """Installable projects can have users we can't see."""
+    if config is not None and config.library is not None:
+        return bool(config.library)
     root = Path(root)
     if (root / "setup.py").is_file() or (root / "setup.cfg").is_file():
         return True
     toml = root / "pyproject.toml"
-    return toml.is_file() and "build-system" in tomllib.loads(toml.read_text("utf-8"))
+    try:
+        return toml.is_file() and "build-system" in tomllib.loads(toml.read_text("utf-8"))
+    except tomllib.TOMLDecodeError:
+        return False
 
 
 def is_test(file):
@@ -104,8 +139,33 @@ def blocks(tree):
                 yield n, block
 
 
+def own_scope(fn):
+    """Nodes in a function's own scope: nested functions and classes are not entered."""
+    stack = list(fn.body)
+    while stack:
+        n = stack.pop()
+        yield n
+        if not isinstance(n, SCOPES):
+            stack.extend(ast.iter_child_nodes(n))
+
+
 def first_line(node):
     return min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])])
+
+
+def pure(v):
+    """An expression that can be dropped without changing what the program does."""
+    if isinstance(v, (ast.Constant, ast.Name, ast.Lambda)):
+        return True
+    if isinstance(v, (ast.Tuple, ast.List, ast.Set)):
+        return all(map(pure, v.elts))
+    if isinstance(v, ast.Dict):
+        return all(pure(x) for x in [*v.keys, *v.values] if x is not None)
+    if isinstance(v, ast.UnaryOp):
+        return pure(v.operand)
+    if isinstance(v, ast.BinOp):
+        return isinstance(v.left, ast.Constant) and isinstance(v.right, ast.Constant)
+    return False
 
 
 def removal(block, nodes, lines):
@@ -124,22 +184,88 @@ def removal(block, nodes, lines):
     return start, end, f"{indent}pass{eol}" if len(nodes) == len(block) else ""
 
 
+def _stub(fn):
+    body = fn.body[1:] if ast.get_docstring(fn, False) is not None else fn.body
+    if not body:
+        return True
+    if len(body) > 1:
+        return False
+    s = body[0]
+    return (isinstance(s, ast.Pass) or isinstance(s, ast.Expr) and isinstance(
+        s.value, ast.Constant) or isinstance(s, ast.Raise) or isinstance(s, ast.Return) and (
+        s.value is None or isinstance(s.value, ast.Constant)))
+
+
+def _suppressed(line):
+    if "codebroom: ignore" in line or "codebroom:ignore" in line:
+        return True
+    m = re.search(r"#\s*noqa\b(:?)", line)
+    return bool(m) and not m.group(1)
+
+
 class Project:
-    def __init__(self, sources, text_words=(), library=False):
+    def __init__(self, sources, text_words=(), library=False, config=None):
         self.sources = sources
         self.library = library  # others may import its public names
+        self.config = config or Config()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             self.trees = {f: ast.parse(s) for f, s in sources.items()}
         self.lines = {f: s.splitlines(True) if "\x0c" not in s
                       else re.findall(r"[^\n]*\n|[^\n]+", s) for f, s in sources.items()}
         self.text_words = set(text_words)
+        self.exported = {f: self._all(t) for f, t in self.trees.items()}
+        self.django = any("django" in s for s in sources.values()) or "INSTALLED_APPS" in \
+            self.text_words
+        self._complexity = None
+
+    @staticmethod
+    def _all(tree):
+        """Names listed in a module's __all__, or None if it has none."""
+        out = None
+        for n in tree.body:
+            targets = getattr(n, "targets", [getattr(n, "target", None)])
+            if any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets if t):
+                value = getattr(n, "value", None)
+                if isinstance(value, (ast.List, ast.Tuple)):
+                    out = (out or set()) | {e.value for e in value.elts
+                                            if isinstance(e, ast.Constant)}
+        return out
 
     def scan(self):
         found = []
         for f in self.trees:
             found += self.unused_imports(f) + self.unreachable(f) + self.commented(f)
-        return found + self.unused_definitions() + self.duplicates() + self.orphans()
+            found += self.unused_variables(f)
+        found += self.unused_definitions() + self.unused_arguments() + self.duplicates()
+        found += self.orphans() + self.slow()
+        return [f for f in found if self.keep(f)]
+
+    def keep(self, f):
+        """Honour config and `# codebroom: ignore` on the line (or a decorator's def line)."""
+        c = self.config
+        if c.disabled(f.kind) or c.ignored_name(f.name):
+            return False
+        lines, i = self.lines[f.file], f.line
+        if i > 1 and lines[i - 2].strip().startswith("#") and "codebroom: ignore" in lines[i - 2]:
+            return False
+        while i <= len(lines):
+            if _suppressed(lines[i - 1]):
+                return False
+            if not lines[i - 1].lstrip().startswith("@") or i >= f.end:
+                return True
+            i += 1
+        return True
+
+    def public(self, file, name):
+        """Could code outside this project use `name` from `file`?"""
+        if not self.library or name.startswith("_"):
+            return False
+        parts = Path(file).with_suffix("").parts
+        if any(p.startswith("_") and p != "__init__" for p in parts) or NOT_SHIPPED & set(parts):
+            return False
+        exported = self.exported.get(file)
+        return exported is None or name in exported
 
     # -- checks -----------------------------------------------------------
     def unused_imports(self, file):
@@ -151,6 +277,7 @@ class Project:
         for n in ast.walk(tree):
             if isinstance(n, ast.Constant) and isinstance(n.value, str):
                 used |= set(WORD.findall(n.value))
+        used |= self.exported[file] or set()
         in_try = {id(c) for n in ast.walk(tree) if isinstance(n, ast.Try) for c in ast.walk(n)}
         # a file importing names only so other files can use them is a re-export
         # shim (like compat.py); its other unused imports may be deliberate too
@@ -191,7 +318,8 @@ class Project:
                 own = isinstance(n, ast.Import) and any(self.is_own(a.name) for a in dead)
                 names = ", ".join(a.asname or a.name for a in dead)
                 out.append(Finding("unused import", file, n.lineno, n.end_lineno, names,
-                                   bool(edit) and not own and not shim, edit))
+                                   bool(edit) and not own and not shim, edit,
+                                   dead[0].asname or dead[0].name))
         return out
 
     def is_own(self, module):
@@ -245,7 +373,9 @@ class Project:
                 text = [lines[j - 1].strip()[1:].rstrip() for j in run]
                 pad = min((len(t) - len(t.lstrip()) for t in text if t.strip()), default=0)
                 try:
-                    body = ast.parse("\n".join(t[pad:] for t in text)).body
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        body = ast.parse("\n".join(t[pad:] for t in text)).body
                 except (SyntaxError, ValueError):
                     body = []
                 real = [n for n in body if not isinstance(n, (ast.Expr, ast.AnnAssign))
@@ -256,15 +386,98 @@ class Project:
             run = []
         return out
 
+    def unused_variables(self, file):
+        """Local variables that are set but never read."""
+        tree, lines, out = self.trees[file], self.lines[file], []
+        owner = {id(s): b for _, b in blocks(tree) for s in b}
+        for fn in ast.walk(tree):
+            if not isinstance(fn, FUNC):
+                continue
+            loads, declared, dynamic = set(), set(), False
+            for n in ast.walk(fn):
+                if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Store):
+                    loads.add(n.id)
+                elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                    declared |= set(n.names)
+                elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and \
+                        n.func.id in ("locals", "vars", "eval", "exec"):
+                    dynamic = True
+            if dynamic:
+                continue
+            params = {a.arg for a in ast.walk(fn.args) if isinstance(a, ast.arg)}
+            stores = defaultdict(list)
+            for n in own_scope(fn):
+                if isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) for t in n.targets):
+                    for t in n.targets:
+                        stores[t.id].append(n)
+                elif isinstance(n, ast.AnnAssign) and n.value and isinstance(n.target, ast.Name):
+                    stores[n.target.id].append(n)
+                elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
+                    stores[n.target.id].append(n)
+                elif isinstance(n, ast.ExceptHandler) and n.name:
+                    stores[n.name].append(n)
+            for name, nodes in stores.items():
+                if name in loads or name in declared or name in params or name.startswith("_"):
+                    continue
+                n = min(nodes, key=lambda x: x.lineno)
+                edit = None
+                if len(nodes) == 1 and isinstance(n, (ast.Assign, ast.AnnAssign)) and \
+                        len(getattr(n, "targets", [n])) == 1 and pure(n.value) and id(n) in owner:
+                    edit = removal(owner[id(n)], [n], lines)
+                out.append(Finding("unused variable", file, n.lineno, n.lineno,
+                                   f"{name} in {fn.name}()", bool(edit), edit, name))
+        return out
+
+    def unused_arguments(self):
+        """Parameters a function never reads. Methods are left alone: they often have to
+        match a signature that something else defines."""
+        passed, out = set(), []
+        for tree in self.trees.values():
+            called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+            for n in ast.walk(tree):
+                if isinstance(n, (ast.Name, ast.Attribute)) and id(n) not in called and \
+                        isinstance(n.ctx, ast.Load):
+                    passed.add(n.id if isinstance(n, ast.Name) else n.attr)
+        for f, tree in self.trees.items():
+            if is_test(f):
+                continue
+            methods = {id(n) for c in ast.walk(tree) if isinstance(c, ast.ClassDef)
+                       for n in c.body}
+            for fn in ast.walk(tree):
+                if not isinstance(fn, FUNC) or id(fn) in methods or fn.decorator_list:
+                    continue
+                if fn.name.startswith("__") or fn.name in passed or _stub(fn) or \
+                        fn.name.startswith(("pytest_", "test")) or fn.name in CONVENTIONAL:
+                    continue
+                if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and
+                       n.func.id in ("locals", "vars") for n in ast.walk(fn)):
+                    continue
+                loads = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+                a = fn.args
+                for p in a.posonlyargs + a.args + a.kwonlyargs:
+                    if p.arg.startswith("_") or p.arg in ("self", "cls") or p.arg in loads:
+                        continue
+                    out.append(Finding("unused argument", f, fn.lineno, fn.lineno,
+                                       f"{p.arg} in {fn.name}()", name=p.arg))
+        return out
+
     def unused_definitions(self):
         """Names nothing refers to. Repeats, so chains of dead code are found."""
         refs, test_refs, cands = Counter(), Counter(), []
         for f, tree in self.trees.items():
             (test_refs if is_test(f) else refs).update(references(tree))
-            if is_test(f):
+            for name in self.exported[f] or ():
+                refs[name] += 1
+            if is_test(f) or self.convention(f):
                 continue
             for parent, block in blocks(tree):
                 for n in block:
+                    if isinstance(n, (ast.Assign, ast.AnnAssign)) and parent is tree:
+                        targets = getattr(n, "targets", [getattr(n, "target", None)])
+                        if len(targets) == 1 and isinstance(targets[0], ast.Name) and \
+                                CONSTANT.match(targets[0].id) and n.value is not None:
+                            cands.append((f, block, n, references(n), targets[0].id))
+                        continue
                     if not isinstance(n, DEFS) or isinstance(parent, FUNC):
                         continue
                     deco = {getattr(d, "id", None) for d in n.decorator_list}
@@ -272,34 +485,43 @@ class Project:
                         continue
                     if isinstance(parent, ast.ClassDef) and (parent.bases or parent.keywords):
                         continue  # may override or be called by a base class
-                    if n.name == "main" or n.name.startswith(("test", "visit_")):
+                    if n.name in CONVENTIONAL or n.name.startswith(("test", "visit_", "pytest_")):
                         continue
                     if isinstance(n, ast.ClassDef) and (n.keywords or n.bases) and any(
                             isinstance(c, ast.Assign) for c in n.body):
                         continue  # often registered by a framework
-                    cands.append((f, block, n, references(n)))
-        out, removed = [], []
+                    cands.append((f, block, n, references(n), n.name))
+        out = []
+        spans = defaultdict(list)
         while True:
-            dead = [c for c in cands if refs[c[2].name] - c[3][c[2].name] <= 0]
-            dead = [c for c in dead if not any(c[0] == r[0] and r[2].lineno <= c[2].lineno
-                                               <= r[2].end_lineno for r in [*removed, *dead]
-                                               if r[2] is not c[2])]
+            dead = [c for c in cands if refs[c[4]] - c[3][c[4]] <= 0]
+            for c in dead:
+                spans[c[0]].append((c[2].lineno, c[2].end_lineno, c[2]))
+            dead = [c for c in dead if not any(lo <= c[2].lineno <= hi and r is not c[2]
+                                               for lo, hi, r in spans[c[0]])]
             if not dead:
                 break
             for c in dead:
                 refs.subtract(c[3])
                 cands.remove(c)
-            removed += dead
-            for f, block, n, _ in dead:
-                kind = "class" if isinstance(n, ast.ClassDef) else "function"
-                note = " (only tests use it)" if test_refs[n.name] else ""
-                public = self.library and not n.name.startswith("_") \
-                    and not any(part.startswith("_") for part in Path(f).with_suffix("").parts)
+            for f, block, n, _, name in dead:
+                kind = ("class" if isinstance(n, ast.ClassDef) else "function"
+                        if isinstance(n, DEFS) else "constant")
+                note = " (only tests use it)" if test_refs[name] else ""
+                public = self.public(f, name)
                 label = PUBLIC if public else f"unused {kind}"
-                out.append(Finding(label, f, first_line(n), n.end_lineno,
-                                   f"{n.name}{note}", False,
-                                   None if note or public else removal(block, [n], self.lines[f])))
+                edit = None if note or public else removal(block, [n], self.lines[f])
+                if kind == "constant" and not pure(n.value):
+                    edit = None
+                out.append(Finding(label, f, first_line(n), n.end_lineno, f"{name}{note}",
+                                   False, edit, name))
         return out
+
+    def convention(self, file):
+        """Files a framework reads by itself, like Django's settings and migrations."""
+        parts = file[:-3].split("/")
+        return "migrations" in parts or self.django and (
+            parts[-1] == "settings" or parts[-1].startswith("settings"))
 
     def duplicates(self):
         seen, out = defaultdict(list), []
@@ -316,7 +538,8 @@ class Project:
             f0, n0 = group[0]
             for f, n in group[1:]:
                 out.append(Finding("duplicate function", f, first_line(n), n.end_lineno,
-                                   f"{n.name} is the same as {n0.name} in {f0}:{n0.lineno}"))
+                                   f"{n.name} is the same as {n0.name} in {f0}:{n0.lineno}",
+                                   name=n.name))
         return out
 
     def orphans(self):
@@ -333,10 +556,28 @@ class Project:
         for f, src in self.sources.items():
             stem = Path(f).stem
             package = str(Path(f).parent.as_posix()) + "/__init__.py"
+            parts = f.split("/")
             if (stem.startswith("__") or stem in mentioned or is_test(f) or "__main__" in src
                     or package.removeprefix("./") not in self.sources):
                 continue  # loose scripts are meant to be run directly
-            out.append(Finding("file never imported", f, 1, len(self.lines[f]), stem))
+            if self.django and (stem in DISCOVERED or {"migrations", "management",
+                                                       "templatetags"} & set(parts)):
+                continue
+            out.append(Finding("file never imported", f, 1, len(self.lines[f]), stem, name=stem))
+        return out
+
+    def complexity(self):
+        """Complexity estimates for every function, computed once."""
+        if self._complexity is None:
+            from .complexity import analyze
+            self._complexity = analyze({f: t for f, t in self.trees.items() if not is_test(f)})
+        return self._complexity
+
+    def slow(self):
+        out = []
+        for r in self.complexity():
+            for line, end, message in r.notes:
+                out.append(Finding(SLOW, r.file, line, end, message, name=r.name))
         return out
 
     def imports(self):
@@ -358,7 +599,10 @@ def _norm(name):
 def declared_dependencies(root):
     specs, root = [], Path(root)
     if (root / "pyproject.toml").is_file():
-        data = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))
+        try:
+            data = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))
+        except tomllib.TOMLDecodeError:
+            data = {}
         specs += data.get("project", {}).get("dependencies", [])
     if (root / "requirements.txt").is_file():
         text = (root / "requirements.txt").read_text("utf-8", "ignore")

@@ -6,14 +6,41 @@ from pathlib import Path
 
 from .scan import Project
 
+AGGRESSIVE = ("unused function", "unused class", "unused constant")
 
-def plan(sources, words=(), aggressive=False, library=False):
+
+def _blank(line):
+    return not line.strip()
+
+
+def splice(lines, start, end, new):
+    """Replace lines start..end (1-based) and tidy the blank lines a removal leaves."""
+    lines[start - 1:end] = [new] if new else []
+    if new:
+        return
+    i = start - 1  # first line after the removed block
+    above = 0
+    while i - above - 1 >= 0 and _blank(lines[i - above - 1]):
+        above += 1
+    below = 0
+    while i + below < len(lines) and _blank(lines[i + below]):
+        below += 1
+    if i - above == 0:          # removed from the top of the file: no blank lines there
+        drop = above + below
+    elif i + below == len(lines):  # removed from the end: no trailing blank lines
+        drop = above + below
+    else:
+        drop = min(above, below)
+    del lines[i - above:i - above + drop]
+
+
+def plan(sources, words=(), aggressive=False, library=False, config=None):
     """Return {file: new source}. Repeats, since one removal can expose another."""
     now, fixed = dict(sources), []
     for _ in range(10):
-        project, edits = Project(now, words, library), {}
+        project, edits = Project(now, words, library, config), {}
         for f in project.scan():
-            wanted = f.safe or (aggressive and f.kind in ("unused function", "unused class"))
+            wanted = f.safe or (aggressive and f.kind in AGGRESSIVE)
             if f.edit and wanted:
                 edits.setdefault(f.file, []).append(f)
         changed = False
@@ -24,7 +51,7 @@ def plan(sources, words=(), aggressive=False, library=False):
                 start, end, new = f.edit
                 if end >= floor:
                     continue  # overlaps an edit already made; next pass gets it
-                lines[start - 1:end] = [new] if new else []
+                splice(lines, start, end, new)
                 floor = start
                 applied.append(f)
             text = "".join(lines)

@@ -15,3 +15,6 @@ codebroom = "codebroom.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/codebroom"]
+
+[tool.codebroom]
+exclude = ["examples", "benchmarks"]
