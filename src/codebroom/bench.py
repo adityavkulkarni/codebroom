@@ -49,38 +49,48 @@ _SHAPES = [lambda n: 1.0, _ln, lambda n: n, lambda n: n * _ln(n), lambda n: n * 
            lambda n: n * n * _ln(n), lambda n: n ** 3]
 
 
-def _nnls(u, v):
-    """Best a, b >= 0 for 1 ~ a*u + b*v, and the RMS of what's left."""
-    suu, svv = sum(x * x for x in u), sum(x * x for x in v)
-    suv, su, sv = sum(x * y for x, y in zip(u, v)), sum(u), sum(v)
-    tries = []
+def _nnls(z, u, v):
+    """Best a, b >= 0 for z ~ a*u + b*v (least squares)."""
+    suu, svv, suv = sum(x * x for x in u), sum(x * x for x in v), sum(x * y for x, y in zip(u, v))
+    szu, szv = sum(x * y for x, y in zip(z, u)), sum(x * y for x, y in zip(z, v))
     det = suu * svv - suv * suv
     if det > 1e-9 * suu * svv:
-        a, b = (su * svv - sv * suv) / det, (sv * suu - su * suv) / det
+        a, b = (szu * svv - szv * suv) / det, (szv * suu - szu * suv) / det
         if a >= 0 and b >= 0:
-            tries.append((a, b))
-    if not tries:
-        tries = [(max(0.0, su / suu), 0.0), (0.0, max(0.0, sv / svv) if svv else 0.0)]
-
-    def rms(ab):
-        return math.sqrt(sum((1 - ab[0] * x - ab[1] * y) ** 2 for x, y in zip(u, v)) / len(u))
-    a, b = min(tries, key=rms)
-    return a, b, rms((a, b))
+            return a, b
+    tries = [(max(0.0, szu / suu), 0.0), (0.0, max(0.0, szv / svv) if svv else 0.0)]
+    return min(tries, key=lambda ab: sum((c - ab[0] * x - ab[1] * y) ** 2
+                                         for c, x, y in zip(z, u, v)))
 
 
-def _fit_shape(f, ns, y, u, top):
+def _fit(fs, y):
+    """a, b >= 0 so that a + b*f follows y, judged in log terms; returns a, b and
+    the RMS log error. Weighting by sqrt(y * fitted) makes least squares act like
+    a log fit, so a curve 3x too high counts as much as one 3x too low."""
+    p = y
+    for _ in range(3):
+        s = [math.sqrt(yi * max(pi, yi / 100)) for yi, pi in zip(y, p)]
+        a, b = _nnls([yi / si for yi, si in zip(y, s)], [1 / si for si in s],
+                     [fi / si for fi, si in zip(fs, s)])
+        p = [a + b * fi for fi in fs]
+    err = math.sqrt(sum(min(abs(math.log(yi / max(pi, 1e-300))), 4.6) ** 2
+                        for yi, pi in zip(y, p)) / len(y))
+    return a, b, err
+
+
+def _fit_shape(f, ns, y):
     fs = [f(n) for n in ns]
     big = max(fs) or 1.0
-    a, b, err = _nnls(u, [x / big / yi for x, yi in zip(fs, y)])
-    return err, lambda n: top * (a + b * f(n) / big)
+    a, b, err = _fit([x / big for x in fs], y)
+    return err, lambda n: a + b * f(n) / big
 
 
-def _fit_exp(ns, y, u, top):
+def _fit_exp(ns, y):
     """a + b*e^(c*n) with the base searched, so 1.6^n (fib) counts as O(2^n) too."""
     span, last = (ns[-1] - ns[0]) or 1, ns[-1]
 
     def attempt(c):
-        return (*_nnls(u, [math.exp(c * (n - last)) / yi for n, yi in zip(ns, y)]), c)
+        return (*_fit([math.exp(c * (n - last)) for n in ns], y), c)
     grid = [0.3 / span * 400 ** (i / 80) for i in range(81)]
     tried = [attempt(c) for c in grid]
     i = min(range(len(grid)), key=lambda i: tried[i][2])
@@ -92,7 +102,7 @@ def _fit_exp(ns, y, u, top):
         best = min(best, r1, r2, key=lambda r: r[2])
         lo, hi = (lo, m2) if r1[2] < r2[2] else (m1, hi)
     a, b, err, c = best
-    return err, lambda n: top * (a + b * math.exp(c * (n - last)))
+    return err, lambda n: a + b * math.exp(c * (n - last))
 
 
 def _slope(xs, ys):
@@ -113,9 +123,10 @@ def _outliers(ns, ts):
     if len(ns) < 7:
         return set()
     lx, ly = [math.log(max(n, 0.5)) for n in ns], [math.log(t) for t in ts]
-    odd = {ns[i] for i in range(1, len(ns) - 1)
-           if ly[i] - ly[i - 1] - (ly[i + 1] - ly[i - 1]) * (lx[i] - lx[i - 1]) / (lx[i + 1] - lx[i - 1])
-           > math.log(1.4)}
+    def excess(i):  # how far point i sits above the line through its neighbours
+        share = (lx[i] - lx[i - 1]) / (lx[i + 1] - lx[i - 1])
+        return ly[i] - ly[i - 1] - (ly[i + 1] - ly[i - 1]) * share
+    odd = {ns[i] for i in range(1, len(ns) - 1) if excess(i) > math.log(1.4)}
     return odd if len(odd) <= len(ns) // 5 else set()
 
 
@@ -132,19 +143,15 @@ def _analyse(sizes, times):
     ts = [best_t[n] for n in ns]
     top = max(ts)
     y = [t / top for t in ts]
-    u = [1 / v for v in y]
-    models = {label: _fit_shape(f, ns, y, u, top) for label, f in zip(LABELS, _SHAPES)}
-    models["O(2^n)"] = _fit_exp(ns, y, u, top)
+    models = {label: _fit_shape(f, ns, y) for label, f in zip(LABELS, _SHAPES)}
+    models["O(2^n)"] = _fit_exp(ns, y)
     # Local log-log slope over the larger sizes: separates n from n^2 from n^3
     # even when start-up overhead and noise at small n blur the whole-range fit.
     k = max(3, len(ns) // 2)
     lx = [math.log(max(n, 0.5)) for n in ns[-k:]]
-    slope, se = _slope(lx, [math.log(t) for t in ts[-k:]])
+    slope, se = _slope(lx, [math.log(t) for t in y[-k:]])
     score = {}
-    for label, (_, curve) in models.items():
-        # Judge in log space: a curve 3x too high is as wrong as one 3x too low.
-        err = math.sqrt(sum(min(abs(math.log(t / max(curve(n), 1e-300))), 4.6) ** 2
-                            for n, t in zip(ns, ts)) / len(ns))
+    for label, (err, curve) in models.items():
         own, _ = _slope(lx, [math.log(max(curve(n), 1e-300)) for n in ns[-k:]])
         score[label] = err + 0.25 * max(0.0, abs(own - slope) - 0.1 - 2 * se)
     floor = min(score.values())
@@ -160,15 +167,18 @@ def _analyse(sizes, times):
         confidence = "high"
     else:
         confidence = "medium"
-    return {"ns": ns, "ts": ts, "best": best, "confidence": confidence, "curve": models[best][1],
-            "ignored": sorted(ignored), "fit": [(x, round(max(0.0, 1 - score[x]), 3)) for x in ranked]}
+    curve = models[best][1]
+    return {"ns": ns, "ts": ts, "best": best, "confidence": confidence,
+            "curve": lambda n: top * curve(n), "ignored": sorted(ignored),
+            "fit": [(x, round(max(0.0, 1 - score[x]), 3)) for x in ranked]}
 
 
 def fit(sizes, times):
     """Growth models for these timings, most likely first, as (label, score) pairs.
 
-    The score runs from 0 to 1 (1 minus the relative fit error, with a penalty
-    when the curve's steepness at the larger sizes is wrong). The first entry is
+    The score runs from 0 to 1: 1 minus the typical relative gap between curve
+    and times (measured in log terms), less a penalty when the curve is too steep
+    or too flat at the larger sizes. The first entry is
     the simplest model that fits nearly as well as the best one, so scores are
     not always in decreasing order. A few isolated sizes that took far longer
     than their neighbours are left out.
@@ -194,7 +204,8 @@ def _strs(n):
 KINDS = {
     "int": (lambda n: n, "n"),
     "float": (float, "float(n)"),
-    "str": (lambda n: "".join(random.choices(string.ascii_lowercase, k=n)), "random string of n letters"),
+    "str": (lambda n: "".join(random.choices(string.ascii_lowercase, k=n)),
+            "random string of n letters"),
     "bytes": (lambda n: random.randbytes(n), "n random bytes"),
     "bytearray": (lambda n: bytearray(random.randbytes(n)), "n random bytes"),
     "ints": (_ints, "list of n distinct random ints"),
@@ -211,7 +222,7 @@ _SEQS = {"list", "sequence", "iterable", "collection", "mutablesequence", "itera
 _INT_NAMES = {"n", "k", "m", "num", "count", "size", "length", "number", "limit", "steps"}
 _STR_NAMES = {"s", "text", "string", "word", "sentence", "line"}
 _LIST_NAMES = {"items", "arr", "array", "nums", "numbers", "xs", "lst", "list", "values", "vals",
-               "data", "seq", "sequence", "elements", "iterable", "a", "b"}
+               "data", "seq", "sequence", "elements", "iterable", "heap", "queue", "stack", "a", "b"}
 
 
 def _kind(annotation, name):
@@ -274,9 +285,10 @@ def infer(func):
             continue
         kind = _kind(p.annotation, p.name)
         if kind is None:
-            raise Problem(f"Can't tell what to pass {name} for `{p.name}`. Add a type hint like "
-                          f"`{p.name}: list[int]`, or describe the inputs with --gen, e.g. "
-                          '--gen "lambda n: list(range(n))"')
+            raise Problem(f"Can't tell what to pass {name} for `{p.name}`. Add a type hint "
+                          f"(such as `{p.name}: int` or `{p.name}: list[int]`), or give --gen a "
+                          "function of n that returns the arguments, e.g. "
+                          '--gen "lambda n: (list(range(n)), 7)"')
         makers.append((p.name, p.kind == p.KEYWORD_ONLY, KINDS[kind][0]))
         said.append(f"{p.name} = {KINDS[kind][1]}")
     if not makers:
@@ -313,7 +325,10 @@ def parse_gen(text, names=None):
         raise Problem('--gen must be a function of n, e.g. --gen "lambda n: list(range(n))"')
 
     def make(n):
-        value = gen(n)
+        try:
+            value = gen(n)
+        except Exception as e:
+            raise Problem(f"--gen raised {_why(e)}") from e
         return (value if isinstance(value, tuple) else (value,)), {}
     return make, f"--gen {text}"
 
@@ -326,12 +341,17 @@ def _split(target):
         hint = ""
         if target.endswith(".py") and os.path.isfile(target):
             try:
-                tree = ast.parse(open(target, "rb").read())
-                found = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                with open(target, "rb") as f:
+                    tree = ast.parse(f.read())
+                funcs = (ast.FunctionDef, ast.AsyncFunctionDef)
+                found = [n.name for n in tree.body if isinstance(n, funcs)] + [
+                    f"{c.name}.{m.name}" for c in tree.body if isinstance(c, ast.ClassDef)
+                    for m in c.body if isinstance(m, funcs) and not m.name.startswith("_")]
                 hint = f" Functions in {target}: {', '.join(found[:12])}" if found else ""
             except (SyntaxError, ValueError, OSError):
                 pass
-        raise Problem(f"Say which function to measure, as file.py:function or module:function.{hint}")
+        raise Problem("Say which function to measure, as file.py:function or "
+                      f"module:function.{hint}")
     is_file = where.endswith(".py") or "/" in where or "\\" in where
     if is_file and not os.path.isfile(where):
         raise Problem(f"File not found: {where}")
@@ -346,7 +366,8 @@ def _load_file(path):
     parts = [file[:-3] if file.endswith(".py") else file]
     while os.path.isfile(os.path.join(folder, "__init__.py")):  # import it as part of its package
         folder, package = os.path.split(folder)
-        parts.insert(0, package)
+        parts.append(package)
+    parts.reverse()
     if parts[-1] == "__init__":
         parts.pop()
     sys.path.insert(0, folder)
@@ -387,7 +408,7 @@ def resolve(target):
         raise Problem(f"{name} is not a function")
     if inspect.iscoroutinefunction(obj):
         raise Problem(f"{name} is async. Measure a plain function that calls asyncio.run() on it.")
-    if inspect.isgeneratorfunction(obj):  # time producing every item, not just creating the generator
+    if inspect.isgeneratorfunction(obj):  # time making every item, not just the generator
         gen_func = obj
         obj = lambda *a, **k: deque(gen_func(*a, **k), maxlen=0)  # noqa: E731
         obj.__signature__ = inspect.signature(gen_func)
@@ -497,12 +518,12 @@ def _sweep(func, make, budget, max_n, send):
         send(at=n)
         try:
             seen[n] = _time_size(func, make, n, state)
-        except Exception as e:
+        except BaseException as e:  # SystemExit from the function counts too
             if seen or n >= 16:
-                return send(error=f"raised {_why(e)}", n=n)
+                return send(error=str(e) if isinstance(e, Problem) else f"it raised {_why(e)}", n=n)
             n = n + step if step else n * 2  # some functions need a few items to work at all
             continue
-        send(n=n, t=seen[n][0])
+        send(n=n, t=float(f"{seen[n][0]:.4g}"))
         done = sorted(seen)
         if not step and len(done) >= 2:
             n1, n2 = done[-2:]
@@ -562,7 +583,7 @@ def child(raw):
         try:
             _sweep(func, make, cfg["budget"], cfg["max_n"], send)
         except BaseException as e:
-            send(error=f"stopped: {_why(e)}")
+            send(error=f"the measurement failed ({_why(e)})")
     worker = threading.Thread(target=work, daemon=True)
     worker.start()
     worker.join()
@@ -579,13 +600,16 @@ _CHILD = ("import importlib.util as u, sys\n"
 
 
 def _pump(stream, lines):
-    for line in stream:
-        try:
-            msg = json.loads(line[line.find("{"):])
-        except ValueError:
-            continue
-        if isinstance(msg, dict):
-            lines.put(msg)
+    try:
+        for line in stream:
+            try:
+                msg = json.loads(line[line.find("{"):])
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                lines.put(msg)
+    except (OSError, ValueError):  # the pipe was closed under us
+        pass
     lines.put(None)
 
 
@@ -606,18 +630,21 @@ def check(target, gen=None, budget=5.0, max_n=None):
 def measure(target, gen=None, budget=5.0, max_n=None):
     """Time target at growing sizes in a child process, stopping within budget seconds.
 
-    Returns a dict: inputs, sizes, times, stopped (why it ended), error (a
-    message, if it couldn't start), setup (True if the error came before timing).
+    Returns a dict: inputs (what was passed), sizes, times (seconds per call),
+    stopped (why it ended), error and setup (a message and True if it couldn't
+    start), raised (True if the function raised an exception partway).
     """
     cfg = json.dumps({"target": target, "gen": gen, "budget": budget, "max_n": max_n})
     proc = subprocess.Popen([sys.executable, "-P", "-c", _CHILD, os.path.abspath(__file__), cfg],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
                             text=True, encoding="utf-8", errors="replace",
                             env={**os.environ, "PYTHONHASHSEED": "0"})
     lines = queue.Queue()
-    threading.Thread(target=_pump, args=(proc.stdout, lines), daemon=True).start()
+    pump = threading.Thread(target=_pump, args=(proc.stdout, lines), daemon=True)
+    pump.start()
     res = {"target": target, "inputs": None, "sizes": [], "times": [], "stopped": None,
-           "error": None, "setup": False}
+           "error": None, "setup": False, "raised": False}
     per = per_size_limit(budget)
     end = deadline = time.monotonic() + max(30.0, budget)  # time to start and import
     at = None
@@ -637,10 +664,11 @@ def measure(target, gen=None, budget=5.0, max_n=None):
                 break
             now = time.monotonic()
             if msg is None:
-                code = proc.wait()
-                if not (res["stopped"] or res["error"]):
-                    res["stopped"] = f"the measuring process ended unexpectedly (exit code {code})"
-                    res["setup"] = res["inputs"] is None
+                why = f"the measuring process ended unexpectedly (exit code {proc.wait()})"
+                if res["inputs"] is None:
+                    res["error"], res["setup"] = f"Couldn't load {target}: {why}", True
+                else:
+                    res["stopped"] = why
                 break
             if "inputs" in msg:
                 res["inputs"] = msg["inputs"]
@@ -653,18 +681,21 @@ def measure(target, gen=None, budget=5.0, max_n=None):
                 at, deadline = None, end
             elif "stop" in msg:
                 res["stopped"] = msg["stop"]
+                break
             elif "error" in msg:
                 if msg.get("setup"):
                     res["error"], res["setup"] = msg["error"], True
                 elif "n" in msg:
-                    res["stopped"] = f"at n = {msg['n']:,} it {msg['error']}"
+                    res["stopped"] = f"at n = {msg['n']:,} {msg['error']}"
                     res["raised"] = True
                 else:
                     res["stopped"] = msg["error"]
+                break
     finally:
         if proc.poll() is None:
             proc.kill()
         proc.wait()
+        pump.join(timeout=1)
         proc.stdout.close()
     return res
 
@@ -692,7 +723,7 @@ def _chart(ns, ts, curve, width=50, rows=8):
         place(n, t, "#")
     label = _human(top)
     pad = len(label)
-    out = [f"  time per call ('#' measured, '.' fitted)"]
+    out = ["  time per call ('#' measured, '.' fitted)"]
     for i, row in enumerate(grid):
         out.append(f"  {(label if i == 0 else '0' if i == rows - 1 else ''):>{pad}} |{''.join(row)}")
     out.append(f"  {'':>{pad}} +{'-' * width}")
@@ -719,12 +750,13 @@ def main(target, gen=None, budget=5.0, max_n=None, as_json=False):
         print(json.dumps({"target": target, "inputs": res["inputs"], "sizes": sizes, "times": times,
                           "fit": [list(x) for x in est["fit"]] if est else [],
                           "best": est and est["best"], "confidence": est and est["confidence"],
-                          "ignored": est["ignored"] if est else [], "stopped": res["stopped"]}, indent=2))
+                          "ignored": est["ignored"] if est else [], "stopped": res["stopped"]},
+                         indent=2))
         return 0 if est else 1
     hint = "" if gen else "; choose your own with --gen"
-    print(f"\ninputs: {res['inputs']}  (results depend on these inputs{hint})\n")
+    print(f"\ninputs: {res['inputs']}  (results depend on these inputs{hint})")
     if sizes:
-        print(f"  {'n':>11}  time per call")
+        print(f"\n  {'n':>11}  time per call")
         ignored = set(est["ignored"]) if est else set()
         for n, t in sorted(zip(sizes, times)):
             note = "  (much slower than its neighbours; left out of the fit)" if n in ignored else ""
@@ -732,13 +764,15 @@ def main(target, gen=None, budget=5.0, max_n=None, as_json=False):
     if res["stopped"]:
         print(f"\nStopped because {res['stopped']}.")
     if not est:
-        advice = ("If these inputs don't suit the function, describe them with --gen."
-                  if res.get("raised") else "Try a larger --budget.")
-        print(f"\nOnly {len(set(sizes))} sizes were measured; at least {MIN_SIZES} are needed "
-              f"to estimate the growth. {advice}")
+        advice = ("Try a larger --budget." if not res["raised"] else
+                  "Check what --gen builds." if gen else
+                  "If these inputs don't suit the function, describe them with --gen.")
+        count = len(set(sizes))
+        got = f"Only {count} sizes were" if count else "No size was"
+        print(f"\n{got} measured; at least {MIN_SIZES} are needed to estimate the growth. {advice}")
         return 1
     (best, score), (second, second_score) = est["fit"][:2]
-    print(f"\nbest fit:  {best:<13} confidence: {est['confidence']}  (score {score:.2f})")
-    print(f"runner-up: {second:<13}                     (score {second_score:.2f})\n")
+    print(f"\nbest fit:  {best:<13} (score {score:.2f}, confidence: {est['confidence']})")
+    print(f"runner-up: {second:<13} (score {second_score:.2f})\n")
     print(_chart(est["ns"], est["ts"], est["curve"]))
     return 0

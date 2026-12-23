@@ -111,13 +111,21 @@ def test_variables_read_later_or_dynamically_are_kept():
         assert not {k for k, _ in found({"a.py": src})} & {"unused variable"}, src
 
 
-def test_unused_argument_but_not_callbacks_methods_or_stubs():
-    src = ("def f(a, b):\n    return a\n"
+def test_unused_argument_but_not_callbacks_shared_methods_or_stubs():
+    src = ("def f(a, b, **extra):\n    return a\n"
            "def cb(event, ctx):\n    return 1\n"
            "def stub(x):\n    raise NotImplementedError\n"
-           "class C:\n    def m(self, y):\n        return 1\n"
-           "f(1, 2)\nregister(cb)\nstub(1)\nC().m(1)\n")
-    assert {n for k, n in found({"a.py": src}) if k == "unused argument"} == {"b"}
+           "def row(a, b):\n    print(a)\n"
+           "class C:\n    def m(self, y):\n        print(1)\n    def shared(self, z):\n"
+           "        print(2)\n"
+           "class D:\n    def shared(self, z):\n        print(z)\n"
+           "class E(Base):\n    def own(self, w):\n        print(3)\n"
+           "f(1, 2)\nregister(cb)\nstub(1)\nrow(*pair)\nC().m(1)\nC().shared(1)\nD().shared(1)\n"
+           "E().own(1)\n")
+    # m is C's alone, so nothing else decides its signature; `shared` may be duck typing,
+    # E.own may implement something Base calls, and row(*pair) gets whatever pair holds
+    got = {n for k, n in found({"a.py": src}) if k == "unused argument"}
+    assert got == {"b", "extra", "y"}
 
 
 def test_unused_constant_and_dead_chains_through_constants():
@@ -225,3 +233,140 @@ def test_html_report(tmp_path):
     assert main(["report", str(tmp_path), "-o", str(out)]) == 0
     page = out.read_text("utf-8")
     assert "<table id=findings>" in page and "O(n log n)" in page and "min()" in page
+
+
+# -- accuracy: cases from the benchmark corpus and real projects -------------------------
+
+def kinds_of(files, path, **kw):
+    return {(f.kind, f.message) for f in Project(files, **kw).scan() if f.file == path}
+
+
+def test_own_module_imported_for_side_effects_is_never_auto_removed():
+    files = {"app/__init__.py": "", "app/signals.py": "print('connected')\n",
+             "app/apps.py": "class Config:\n    def ready(self):\n        from . import signals\n",
+             "app/b.py": "from . import signals\n"}
+    got = {f.file: f for f in Project(files).scan() if f.kind == "unused import"}
+    assert "app/apps.py" not in got            # inside a function: on purpose
+    assert not got["app/b.py"].safe            # at the top: reported, never removed by clean
+
+
+def test_names_looked_up_by_prefix_are_kept():
+    src = ("class Shell:\n    def run(self, verb):\n        return getattr(self, f'_cmd_{verb}')()\n"
+           "    def _cmd_add(self):\n        return 1\n"
+           "def visit(node):\n    return globals()['visit_' + node]()\n"
+           "def visit_leaf():\n    pass\n"
+           "Shell().run('add')\nvisit('leaf')\n")
+    assert not kinds(src)
+
+
+def test_wrapping_decorators_dont_hide_dead_code():
+    src = ("import functools\nfrom dataclasses import dataclass\n"
+           "@dataclass\nclass Quote:\n    price: int\n"
+           "@functools.lru_cache(maxsize=None)\ndef band(p):\n    return p\n"
+           "@app.route('/')\ndef home():\n    pass\n"
+           "@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\n"
+           "def f(x):\n    return x\n")
+    assert kinds(src) == {("unused class", "Quote"), ("unused function", "band"),
+                          ("unused function", "f")}  # f once, not once per overload
+
+
+def test_self_call_means_the_own_class_method():
+    src = ("class Catalog:\n    def reset(self):\n        print(1)\n"
+           "class Cart:\n    def reset(self):\n        print(2)\n"
+           "    def checkout(self):\n        self.reset()\n"
+           "Catalog()\nCart().checkout()\n")
+    assert kinds(src) == {("unused function", "reset")}
+    dead = [f for f in Project({"pkg/a.py": src}).scan() if f.kind == "unused function"]
+    assert [f.line for f in dead] == [2]  # Catalog's, not Cart's
+
+
+def test_class_whose_method_shares_its_name_is_still_used():
+    src = ("class _patch:\n    def _patch(self):\n        return 1\n"
+           "    def __enter__(self):\n        return self._patch()\n"
+           "def _clear():\n    pass\n"
+           "class _user:\n    def go(self):\n        _clear()\n"
+           "patch = _patch\n_user().go()\n")
+    assert not kinds(src)
+
+
+def test_methods_in_project_hierarchies_are_checked():
+    src = ("import abc\n"
+           "class Exporter(abc.ABC):\n    @abc.abstractmethod\n    def write(self, rows):\n"
+           "        pass\n    def render(self, rows):\n        return self.write(rows)\n"
+           "class Csv(Exporter):\n    def write(self, rows):\n        return rows\n"
+           "    def _quote_legacy(self, v):\n        return v\n"
+           "class Thread(threading.Thread):\n    def _private_hook(self):\n        pass\n"
+           "from typing import Protocol\n"
+           "class Gateway(Protocol):\n    def void(self, ref: str) -> None: ...\n"
+           "print(Csv().render([]), Thread, Gateway)\n")
+    assert kinds(src) == {("unused function", "_quote_legacy")}
+
+
+def test_private_constants_docstrings_and_doctests():
+    src = ('_STEP = 5\n_USED = 1\n'
+           'def _legacy_round(x):\n    return x\n'
+           'def _doctested(x):\n    return x\n'
+           'def api():\n    """Use this, not _legacy_round()."""\n    return _USED\n'
+           'def double(x):\n    """\n    >>> _doctested(1)\n    1\n    """\n    return 2 * x\n'
+           'api()\ndouble(1)\n')
+    assert kinds(src) == {("unused constant", "_STEP"), ("unused function", "_legacy_round")}
+
+
+def test_code_after_an_endless_loop_is_unreachable():
+    endless = "def f(q):\n    while True:\n        x = q.get()\n        if x:\n            return x\n    return None\nf(1)\n"
+    assert cleaned(endless) == endless.replace("    return None\n", "")
+    for src in ("def f(q):\n    while True:\n        if q.get():\n            break\n    return 1\nf(1)\n",
+                "def f(q):\n    while True:\n        for x in q:\n            pass\n        else:\n"
+                "            break\n    return 1\nf(1)\n"):
+        assert cleaned(src) == src  # a break, even in a for loop's else, gets out
+
+
+def test_nested_functions_and_test_helpers():
+    files = {"pkg/__init__.py": "",
+             "pkg/text.py": ("def wrap(text):\n    def _split(w):\n        return w\n"
+                             "    def _keep(w):\n        return w\n    return [_keep(t) for t in text]\n"
+                             "def dyn():\n    def hidden():\n        pass\n    return locals()\n"
+                             "def app():\n    @route('/')\n    def page():\n        pass\n"
+                             "print(wrap('a'), dyn(), app())\n"),
+             "tests/conftest.py": "import pytest\n@pytest.fixture\ndef db():\n    pass\n"
+                                  "def pytest_configure(config):\n    pass\n",
+             "tests/test_text.py": ("from pkg.text import wrap, dyn, app\n"
+                                    "def _legacy():\n    return 1\n"
+                                    "def _used():\n    return 2\n"
+                                    "class Fake:\n    pass\n"
+                                    "class TestWrap:\n    def test_it(self, db):\n"
+                                    "        assert wrap(_used()) and dyn() and app()\n"),
+             "tests/data/sample.py": "def never_called():\n    pass\n"}
+    got = {(f.kind, f.file, f.message) for f in Project(files).scan()
+           if f.kind.startswith("unused")}
+    assert got == {("unused function", "pkg/text.py", "_split in wrap()"),
+                   ("unused function", "tests/test_text.py", "_legacy"),
+                   ("unused class", "tests/test_text.py", "Fake")}
+
+
+def test_public_code_keeps_what_it_uses_alive():
+    files = {"lib/__init__.py": "from .core import Engine, start\n__all__ = ['Engine', 'start']\n",
+             "lib/core.py": ("__all__ = ['Engine', 'start']\n"
+                             "def _helper():\n    return 1\n"
+                             "def start():\n    return _helper()\n"
+                             "class _Base:\n    def shared(self):\n        return 2\n"
+                             "class Engine(_Base):\n    pass\n")}
+    got = kinds_of(files, "lib/core.py", library=True)
+    assert ("unused function", "_helper") not in got   # start() is public API, so it's used
+    assert {k for k, m in got if m == "shared"} == {"public, unused inside this project"}
+
+
+def test_a_dead_method_is_not_counted_twice_when_its_class_dies_later():
+    src = ("def helper():\n    return 1\n"
+           "class C:\n    def m(self):\n        return helper()\n"
+           "def g():\n    return C()\n"
+           "print(helper())\n")
+    got = kinds(src)
+    assert ("unused function", "helper") not in got
+    assert {("unused function", "g"), ("unused class", "C")} <= got
+
+
+def test_a_package_scanned_on_its_own_is_a_library(tmp_path):
+    from codebroom.scan import is_library
+    (tmp_path / "__init__.py").write_text("")
+    assert is_library(tmp_path)

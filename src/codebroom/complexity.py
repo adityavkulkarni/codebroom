@@ -562,7 +562,7 @@ class Walk:
         for self.final in (False, True):
             self.learned = dict(self.grown) if self.final else {}
             self.env, self.loops, self.rec = {}, [], []
-            self.once, self.loopvars = Cost(), set()
+            self.once, self.loopvars, self.bounded = Cost(), set(), set()
             self.env = self.params()
             self.bounds()
             time, alloc, grow = self.block(fn.node.body)
@@ -601,6 +601,7 @@ class Walk:
                     size = self.size(b)
                     if not size.constant and p not in {s for s in size.symbols()}:
                         v.size = size
+                        self.bounded.add(p)
                         self.fn.desc.setdefault(p, p)
 
     # statements -----------------------------------------------------------------
@@ -806,6 +807,8 @@ class Walk:
             return Cost()
         if isinstance(e, ast.Call) and _name(e.func) in ("range", "enumerate", "zip", "len"):
             return Cost()
+        if isinstance(e, (ast.Name, ast.Attribute)) and _name(e).isupper():
+            return Cost()  # items of a constant table
         key = f"{_text(e, 30)}[*]"
         return self.sym(key, f"size of an item of {_text(e, 30)}")
 
@@ -821,8 +824,10 @@ class Walk:
                 return Cost()
             return self.sym(e.id, f"size of {e.id}")
         if isinstance(e, ast.Attribute):
+            if e.attr.isupper():
+                return Cost()  # a constant, like self.MAX_SIZE
             t = _text(e, 30)
-            return self.sym(t, f"len({t})")
+            return self.sym(t, t if _name_kind(e.attr) == "int" else f"len({t})")
         if isinstance(e, ast.Starred):
             return self.size(e.value)
         if isinstance(e, ast.Call):
@@ -940,8 +945,10 @@ class Walk:
                         e.right, ast.BinOp) and isinstance(e.right.op, (ast.FloorDiv,
                                                                          ast.RShift))):
                     return ("div", base[1])  # w - w // 2
-                if isinstance(e.op, (ast.Sub, ast.Add)) and isinstance(e.right, ast.Constant):
+                if isinstance(e.op, ast.Sub) and isinstance(e.right, ast.Constant):
                     return ("sub", base[1])
+                if isinstance(e.op, ast.Add) and isinstance(e.right, ast.Constant):
+                    return ("up", base[1])  # only shrinks the work if a base case bounds it
                 return None  # n - k for some k we can't size: can't tell how much it shrinks
             return base and (base[0] if base[0] != "same" else "sub", base[1])
         if isinstance(e, ast.BinOp):  # xs[:i] + xs[i + 1:]
@@ -1339,6 +1346,8 @@ class Walk:
                 uses_loopvar = True
                 cut = ("sub", p)
                 sizes[p] = self.env[loopvar].size if loopvar in self.env else Cost.of(p)
+            if cut is not None and cut[0] == "up":
+                cut = ("sub", cut[1]) if cut[1] in self.bounded else None  # depth + 1
             if cut is None or cut[0] == "same":
                 continue
             kinds.append(cut[0])
@@ -1514,13 +1523,14 @@ def analyze(trees):
     out = []
     for fn in Analyzer(trees).run():
         names = _names(fn)
-        legend = {names[s]: fn.desc.get(s, s) for s in names
-                  if not (names[s] == s and fn.desc.get(s, s) == s)}
+        time, space = show(fn.time, names), show(fn.space, names)
+        letters = set(re.findall(r"\b[a-z]\b", re.sub(r"log|sqrt", " ", time + space)))
+        legend = {names[s]: fn.desc.get(s, s) for s in names if names[s] in letters
+                  and not (names[s] == s and fn.desc.get(s, s) == s)}
         _, why = fn.time.dominant()
         why = list(dict.fromkeys(why))
         out.append(Result(
-            fn.name, fn.file, fn.line, fn.node.end_lineno, show(fn.time, names),
-            show(fn.space, names), fn.time.rank(), [f"line {ln}: {txt}" for ln, txt in why],
+            fn.name, fn.file, fn.line, fn.node.end_lineno, time, space, fn.time.rank(), [f"line {ln}: {txt}" for ln, txt in why],
             legend, list(fn.assumptions), fn.confidence, fn.recursion, cyclomatic(fn.node),
             nesting(fn.node), list(fn.notes)))
     return out

@@ -1,13 +1,14 @@
 """Static analysis of a project. Nothing is imported or executed."""
 import ast
 import collections.abc as abc
+from bisect import bisect_left, bisect_right
 import importlib.metadata as md
 import io
 import re
 import tomllib
 import warnings
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config
@@ -21,8 +22,12 @@ FUNC = (ast.FunctionDef, ast.AsyncFunctionDef)
 DEFS = (*FUNC, ast.ClassDef)
 SCOPES = (*DEFS, ast.Lambda)
 PLAIN = {"staticmethod", "classmethod", "property"}
+# decorators that wrap a function without registering it anywhere
+WRAPPERS = PLAIN | {"dataclass", "cache", "lru_cache", "cached_property", "wraps",
+                    "total_ordering", "contextmanager", "asynccontextmanager", "final",
+                    "override", "unique", "setter", "getter", "deleter", "runtime_checkable"}
 WORD = re.compile(r"[A-Za-z_]\w*")
-CONSTANT = re.compile(r"[A-Z][A-Z0-9_]*[A-Z0-9]\Z")
+CONSTANT = re.compile(r"_*[A-Z][A-Z0-9_]*[A-Z0-9]\Z")
 PUBLIC = "public, unused inside this project"
 SLOW = "slow code"
 NOT_DEAD = {PUBLIC, SLOW}  # reported, but not counted as code that can go
@@ -34,7 +39,7 @@ NOT_SHIPPED = {"examples", "example", "docs", "doc", "scripts", "benchmarks", "b
 CONVENTIONAL = {"main", "setup", "teardown", "setup_module", "teardown_module", "setup_function",
                 "teardown_function", "load_tests", "lambda_handler", "handler", "application",
                 "create_app", "app", "Command", "Meta", "load_ipython_extension",
-                "unload_ipython_extension"}
+                "unload_ipython_extension", "setUpModule", "tearDownModule"}
 CONVENTIONAL_PREFIXES = ("test", "visit_", "pytest_", "time_", "mem_", "peakmem_", "track_",
                          "_repr_", "_ipython_")
 # methods that other code calls because of what they're named: files, mappings, numbers...
@@ -111,6 +116,8 @@ def is_library(root, config=None):
     root = Path(root)
     if (root / "setup.py").is_file() or (root / "setup.cfg").is_file():
         return True
+    if (root / "__init__.py").is_file():
+        return True  # a package scanned on its own: other code imports it
     toml = root / "pyproject.toml"
     try:
         return toml.is_file() and "build-system" in tomllib.loads(toml.read_text("utf-8"))
@@ -130,10 +137,141 @@ def is_discovered(file):
     return is_test(file) or bool({"benchmarks", "benchmark"} & set(parts[:-1]))
 
 
-def references(tree, nodes=None):
+def decorator_names(node):
+    """@app.route(...) -> {"route"}; @functools.lru_cache -> {"lru_cache"}"""
+    out = set()
+    for d in getattr(node, "decorator_list", []):
+        d = d.func if isinstance(d, ast.Call) else d
+        out.add(d.id if isinstance(d, ast.Name) else d.attr if isinstance(d, ast.Attribute)
+                else None)
+    return out
+
+
+def docstrings(nodes):
+    """ids of docstring nodes: words in them describe code, they don't use it. Docstrings
+    with doctests (>>>) are code, so they are left out."""
+    return {id(n.body[0].value) for n in nodes
+            if isinstance(n, (ast.Module, *DEFS)) and n.body and isinstance(n.body[0], ast.Expr)
+            and isinstance(n.body[0].value, ast.Constant)
+            and isinstance(n.body[0].value.value, str) and ">>>" not in n.body[0].value.value}
+
+
+# bases that never call a method by name (a Protocol's methods are an interface, so it's not here)
+NEUTRAL = {"object", "ABC", "Generic"}
+
+
+def base_name(node):
+    """The class a base refers to: Base, module.Base, Generic[T] -> Generic."""
+    if isinstance(node, ast.Subscript):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(
+        node, ast.Attribute) else None
+
+
+def plain_class(cls):
+    """No metaclass but ABCMeta, which calls nothing by name."""
+    return all(k.arg == "metaclass" and base_name(k.value) == "ABCMeta" for k in cls.keywords)
+
+
+def methods_of(cls):
+    """Functions defined in a class body, including under `if` and `try`."""
+    stack, out = list(cls.body), []
+    while stack:
+        n = stack.pop()
+        if isinstance(n, FUNC):
+            out.append(n)
+        elif not isinstance(n, SCOPES):
+            stack.extend(ast.iter_child_nodes(n))
+    return out
+
+
+def self_references(nodes):
+    """`self.helper` inside a class that has a method `helper` means that method, not any
+    other `helper`. Returns (line, (id of the class, name)) for each, sorted by line."""
+    out = []
+    for c in nodes:
+        if not isinstance(c, ast.ClassDef):
+            continue
+        ms = methods_of(c)
+        mine = {m.name for m in ms}
+        for fn in ms:
+            args = fn.args.posonlyargs + fn.args.args
+            if not args or "staticmethod" in decorator_names(fn):
+                continue
+            me, stack = args[0].arg, list(fn.body)
+            while stack:
+                n = stack.pop()
+                if isinstance(n, ast.ClassDef):
+                    continue  # a class inside has its own `self`
+                if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and \
+                        n.value.id == me and n.attr in mine:
+                    out.append((n.lineno, (id(c), n.attr)))
+                stack.extend(ast.iter_child_nodes(n))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def within(items, lines, node):
+    """Count the values of (line, value) items on the lines of a def, decorators included."""
+    lo, hi = bisect_left(lines, first_line(node)), bisect_right(lines, node.end_lineno)
+    return Counter(v for _, v in items[lo:hi])
+
+
+def dynamic(fn):
+    """Does a function reach its names through locals(), vars(), eval or exec?"""
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and
+               n.func.id in ("locals", "vars", "eval", "exec") for n in ast.walk(fn))
+
+
+def test_module(file):
+    """A file a test runner collects (test_x.py, x_test.py): not conftest, not test data."""
+    parts = file.split("/")
+    stem = parts[-1][:-3]
+    return (stem.startswith("test_") or stem.endswith("_test")) and not {
+        "data", "fixtures", "testdata", "test_data", "samples", "cases", "input", "inputs",
+        "resources"} & set(parts[:-1])
+
+
+@dataclass(eq=False)
+class Candidate:
+    """A definition that may be dead."""
+    file: str
+    block: list
+    node: ast.AST
+    name: str
+    refs: Counter                                     # names it mentions itself
+    scoped: Counter = field(default_factory=Counter)  # its `self.x` references
+    cls: ast.ClassDef | None = None                   # its class, for a method
+    outer: str = ""                                   # the function it is defined in
+    test: bool = False                                # a helper in a test file
+    others: bool = True                               # can't be another class's `self.x`
+
+
+def mentions(nodes, skip=frozenset()):
+    """(line, name) for every name some code mentions, including inside strings; by line."""
+    out = []
+    for n in nodes:
+        if isinstance(n, ast.Name):
+            out.append((n.lineno, n.id))
+        elif isinstance(n, ast.Attribute):
+            out.append((n.lineno, n.attr))
+        elif isinstance(n, ast.keyword) and n.arg:
+            out.append((n.lineno, n.arg))
+        elif isinstance(n, ast.alias):
+            out.append((n.lineno, n.name.split(".")[-1]))
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 200 \
+                and id(n) not in skip:
+            out += [(n.lineno, w) for w in set(WORD.findall(n.value))]
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def references(tree, nodes=None, skip=frozenset()):
     """Count every name a piece of code mentions, including inside strings."""
     out = Counter()
     for n in nodes if nodes is not None else ast.walk(tree):
+        if id(n) in skip:
+            continue
         if isinstance(n, ast.Name):
             out[n.id] += 1
         elif isinstance(n, ast.Attribute):
@@ -155,6 +293,22 @@ def own_scope(fn):
         yield n
         if not isinstance(n, SCOPES):
             stack.extend(ast.iter_child_nodes(n))
+
+
+def endless(n):
+    """`while True:` with no `break` of its own: nothing after it runs."""
+    if not (isinstance(n, ast.While) and isinstance(n.test, ast.Constant) and n.test.value):
+        return False
+    stack = list(n.body)
+    while stack:
+        c = stack.pop()
+        if isinstance(c, ast.Break):
+            return False
+        if isinstance(c, (ast.For, ast.AsyncFor, ast.While)):
+            stack.extend(c.orelse)  # a `break` in an inner loop's `else` leaves this loop
+        elif not isinstance(c, SCOPES):
+            stack.extend(ast.iter_child_nodes(c))
+    return True
 
 
 def first_line(node):
@@ -227,6 +381,16 @@ class Project:
             self.text_words
         self._complexity = None
         self._nodes, self._blocks = {}, {}
+        self._scopes, self._prefixes, self._classes, self._docs = {}, None, None, None
+
+    @property
+    def docs(self):
+        """ids of every docstring in the project."""
+        if self._docs is None:
+            self._docs = set()
+            for t in self.trees.values():
+                self._docs |= docstrings(self.all(t))
+        return self._docs
 
     def all(self, tree):
         """Every node of a file's tree; walked once, since every check needs it."""
@@ -244,6 +408,81 @@ class Project:
                                                                        "finalbody"))
                                  if isinstance(b, list) and b]
         return self._blocks[key]
+
+    def scopes(self, tree):
+        """id of each def -> the function, class or module it is defined in."""
+        key = id(tree)
+        if key not in self._scopes:
+            out, stack = {}, [(tree, tree)]
+            while stack:  # defs are statements, so only blocks of statements need a look
+                node, scope = stack.pop()
+                for field_ in ("body", "orelse", "finalbody", "handlers", "cases"):
+                    for child in getattr(node, field_, None) or ():
+                        if isinstance(child, DEFS):
+                            out[id(child)] = scope
+                            stack.append((child, child))
+                        elif isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
+                            stack.append((child, scope))
+            self._scopes[key] = out
+        return self._scopes[key]
+
+    def prefixes(self):
+        """Prefixes the code finds names by at run time: getattr(self, f"_cmd_{verb}"),
+        "visit_" + kind, name.startswith("check_")."""
+        if self._prefixes is None:
+            self._prefixes = tuple(sorted({
+                w for tree in self.trees.values() for n in self.all(tree)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                and n.value.endswith("_") and id(n) not in self.docs
+                for w in WORD.findall(n.value[-40:])[-1:] if len(w) >= 3 and w.strip("_")}))
+        return self._prefixes
+
+    def classes(self):
+        """Project classes by name, the names classes inherit from, for each file the names
+        it imports from outside the project, and each name's subclasses."""
+        if self._classes is None:
+            by_name, external, subs = defaultdict(list), {}, defaultdict(list)
+            for f, tree in self.trees.items():
+                ext = set()
+                for n in self.all(tree):
+                    if isinstance(n, ast.ClassDef):
+                        by_name[n.name].append((f, n))
+                        for b in n.bases:
+                            subs[base_name(b)].append((f, n))
+                    elif isinstance(n, ast.Import):
+                        ext |= {a.asname or a.name.split(".")[0] for a in n.names
+                                if not self.is_own(a.name)}
+                    elif isinstance(n, ast.ImportFrom) and not (
+                            n.level or n.module and self.is_own(n.module)):
+                        ext |= {a.asname or a.name for a in n.names}
+                external[f] = ext
+            self._classes = by_name, set(subs), external, subs
+        return self._classes
+
+    def closed(self, cls, file, seen=()):
+        """Is every ancestor of the class in the project (or object, ABC, Generic)? Then
+        only project code can call its methods through inheritance."""
+        by_name, _, external, _ = self.classes()
+        if not plain_class(cls):
+            return False
+        for b in cls.bases:
+            name = base_name(b)
+            if name in NEUTRAL:
+                continue
+            root = b.value if isinstance(b, ast.Subscript) else b
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if name is None or name in seen or name not in by_name or not isinstance(
+                    root, ast.Name) or root.id in external[file]:
+                return False
+            if not all(self.closed(c, f, (*seen, name)) for f, c in by_name[name]):
+                return False
+        return True
+
+    def standalone(self, cls):
+        """A class that inherits nothing that matters and that nothing inherits from."""
+        return plain_class(cls) and cls.name not in self.classes()[1] and all(
+            base_name(b) in NEUTRAL for b in cls.bases)
 
     @staticmethod
     def _all(tree):
@@ -285,7 +524,41 @@ class Project:
 
     def public(self, file, name, owner=None):
         """Could code outside this project use `name` (a method of class `owner`) from `file`?"""
-        if not self.library or name.startswith("_") or owner and owner.startswith("_"):
+        if not self.library or name.startswith("_"):
+            return False
+        if owner is not None and self.through_family(owner, name):
+            return True
+        return self._public(file, name, owner)
+
+    def through_family(self, owner, name):
+        """A method of an unexported class is still public when a public subclass inherits
+        it, or when it overrides a method of a public base class."""
+        up, down = self.family(owner)
+        return any(self._public(f, c.name) for f, c in down) or any(
+            name in {m.name for m in methods_of(c)} and self._public(f, c.name) for f, c in up)
+
+    def family(self, owner):
+        """The project's ancestors and descendants of the classes named `owner`."""
+        by_name, _, _, subs = self.classes()
+        up, seen, stack = [], {owner}, [c for _, c in by_name.get(owner, [])]
+        while stack:
+            for b in stack.pop().bases:
+                n = base_name(b)
+                if n not in seen:
+                    seen.add(n)
+                    up += by_name.get(n, [])
+                    stack += [c for _, c in by_name.get(n, [])]
+        down, seen, stack = [], {owner}, [owner]
+        while stack:
+            for f, c in subs.get(stack.pop(), []):
+                if c.name not in seen:
+                    seen.add(c.name)
+                    down.append((f, c))
+                    stack.append(c.name)
+        return up, down
+
+    def _public(self, file, name, owner=None):
+        if name.startswith("_") or owner and owner.startswith("_"):
             return False
         parts = Path(file).with_suffix("").parts
         if NOT_SHIPPED & set(parts):
@@ -319,7 +592,7 @@ class Project:
         stem = Path(file).stem
         used = {n.id for n in self.all(tree) if isinstance(n, ast.Name)}
         for n in self.all(tree):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in self.docs:
                 used |= set(WORD.findall(n.value))
         used |= self.exported[file] or set()
         in_try = {id(c) for n in self.all(tree) if isinstance(n, ast.Try) for c in ast.walk(n)}
@@ -328,7 +601,7 @@ class Project:
         shim = any(self.reexported(stem, a.asname or a.name)
                    and (a.asname or a.name) not in used
                    for n in self.all(tree) if isinstance(n, ast.ImportFrom) for a in n.names)
-        for _, block in self.blocks(tree):
+        for parent, block in self.blocks(tree):
             for n in block:
                 if not isinstance(n, (ast.Import, ast.ImportFrom)) or id(n) in in_try:
                     continue
@@ -358,8 +631,11 @@ class Project:
                             flat = (f"{head} import ({eol}" + "".join(
                                 f"{pad}    {x},{eol}" for x in names.split(", ")) + f"{pad})")
                         edit = (edit[0], edit[1], f"{pad}{flat}{eol}")
-                # `import x` of your own module may be there for its side effects
-                own = isinstance(n, ast.Import) and any(self.is_own(a.name) for a in dead)
+                # importing your own module may be done for its side effects, like
+                # `from . import signals` in Django's AppConfig.ready()
+                own = any(self.is_module(n, a) for a in dead)
+                if own and isinstance(parent, FUNC):
+                    continue  # imported inside a function and never used: on purpose
                 names = ", ".join(a.asname or a.name for a in dead)
                 out.append(Finding("unused import", file, n.lineno, n.end_lineno, names,
                                    bool(edit) and not own and not shim, edit,
@@ -369,6 +645,16 @@ class Project:
     def is_own(self, module):
         top = module.split(".")[0]
         return any(top in f[:-3].split("/") for f in self.sources)
+
+    def is_module(self, node, alias):
+        """Is this import of one of the project's own modules (not a name inside one)?"""
+        if isinstance(node, ast.Import):
+            return self.is_own(alias.name)
+        if not (node.level or node.module and self.is_own(node.module)):
+            return False
+        name = alias.name
+        return any(f[:-3].split("/")[-1] == name or f.endswith(f"{name}/__init__.py")
+                   for f in self.sources)
 
     def reexported(self, stem, name):
         if not hasattr(self, "_reexports"):
@@ -390,7 +676,7 @@ class Project:
         out = []
         for _, block in self.blocks(self.trees[file]):
             for i, n in enumerate(block[:-1]):
-                if isinstance(n, STOPS):
+                if isinstance(n, STOPS) or endless(n):
                     dead = block[i + 1:]
                     # a `yield` after `return` still turns the function into a generator
                     if any(isinstance(c, (ast.Yield, ast.YieldFrom)) for d in dead
@@ -401,7 +687,9 @@ class Project:
                     edit = None if risky else removal(block, dead, self.lines[file])
                     out.append(Finding("unreachable code", file, first_line(dead[0]),
                                        dead[-1].end_lineno,
-                                       f"after `{type(n).__name__.lower()}` on line {n.lineno}",
+                                       f"after `{type(n).__name__.lower()}` on line {n.lineno}"
+                                       if not endless(n) else
+                                       f"after the endless `while True` on line {n.lineno}",
                                        bool(edit), edit))
                     break
         return out
@@ -478,32 +766,49 @@ class Project:
         return out
 
     def unused_arguments(self):
-        """Parameters a function never reads. Methods are left alone: they often have to
-        match a signature that something else defines."""
-        passed, out = set(), []
+        """Parameters a function never reads. A method counts only when nothing can make it
+        match another signature: its class inherits nothing, nothing inherits from it, and
+        no other function in the project has its name."""
+        passed, defined, out = set(), Counter(), []
         for tree in self.trees.values():
             called = {id(n.func) for n in self.all(tree) if isinstance(n, ast.Call)}
             for n in self.all(tree):
                 if isinstance(n, (ast.Name, ast.Attribute)) and id(n) not in called and \
                         isinstance(n.ctx, ast.Load):
                     passed.add(n.id if isinstance(n, ast.Name) else n.attr)
+                elif isinstance(n, FUNC):
+                    defined[n.name] += 1
+                elif isinstance(n, ast.Call) and (any(isinstance(a, ast.Starred) for a in n.args)
+                                                  or any(k.arg is None for k in n.keywords)):
+                    # f(*row) or f(**options): the caller's data decides the parameters
+                    passed.add(getattr(n.func, "id", getattr(n.func, "attr", None)))
         for f, tree in self.trees.items():
             if is_test(f):
                 continue
-            methods = {id(n) for c in self.all(tree) if isinstance(c, ast.ClassDef)
-                       for n in c.body}
+            scope = self.scopes(tree)
             for fn in self.all(tree):
-                if not isinstance(fn, FUNC) or id(fn) in methods or fn.decorator_list:
+                if not isinstance(fn, FUNC):
+                    continue
+                cls, deco = scope[id(fn)], decorator_names(fn)
+                if isinstance(cls, ast.ClassDef):
+                    if deco - WRAPPERS or defined[fn.name] > 1 or fn.name in PROTOCOL or \
+                            not self.standalone(cls):
+                        continue
+                elif fn.decorator_list:
                     continue
                 if fn.name.startswith("__") or fn.name in passed or _stub(fn) or \
-                        fn.name.startswith(("pytest_", "test")) or fn.name in CONVENTIONAL:
+                        fn.name.startswith(CONVENTIONAL_PREFIXES) or fn.name in CONVENTIONAL \
+                        or fn.name in self.text_words:
                     continue
                 if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and
                        n.func.id in ("locals", "vars") for n in ast.walk(fn)):
                     continue
                 loads = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
                 a = fn.args
-                for p in a.posonlyargs + a.args + a.kwonlyargs:
+                params = a.posonlyargs + a.args
+                if isinstance(cls, ast.ClassDef) and "staticmethod" not in deco:
+                    params = params[1:]  # self, or cls
+                for p in params + a.kwonlyargs + [x for x in (a.vararg, a.kwarg) if x]:
                     if p.arg.startswith("_") or p.arg in ("self", "cls") or p.arg in loads:
                         continue
                     out.append(Finding("unused argument", f, fn.lineno, fn.lineno,
@@ -512,62 +817,134 @@ class Project:
 
     def unused_definitions(self):
         """Names nothing refers to. Repeats, so chains of dead code are found."""
-        refs, test_refs, cands = Counter(), Counter(), []
+        refs, test_refs, scoped, cands = Counter(), Counter(), Counter(), []
         for f, tree in self.trees.items():
-            (test_refs if is_test(f) else refs).update(references(tree, self.all(tree)))
+            test = is_test(f)
+            names = mentions(self.all(tree), self.docs)
+            selfs = [] if test else self_references(self.all(tree))
+            (test_refs if test else refs).update(name for _, name in names)
+            scoped.update(key for _, key in selfs)
             for name in self.exported[f] or ():
                 refs[name] += 1
-            if is_discovered(f) or self.convention(f):
-                continue
-            for parent, block in self.blocks(tree):
-                for n in block:
-                    if isinstance(n, (ast.Assign, ast.AnnAssign)) and parent is tree:
-                        targets = getattr(n, "targets", [getattr(n, "target", None)])
-                        if len(targets) == 1 and isinstance(targets[0], ast.Name) and \
-                                CONSTANT.match(targets[0].id) and n.value is not None:
-                            cands.append((f, block, n, references(n), targets[0].id, None))
-                        continue
-                    if not isinstance(n, DEFS) or isinstance(parent, FUNC):
-                        continue
-                    deco = {getattr(d, "id", None) for d in n.decorator_list}
-                    if n.name.startswith("__") or deco - PLAIN or n.name in self.text_words:
-                        continue
-                    if isinstance(parent, ast.ClassDef) and (parent.bases or parent.keywords):
-                        continue  # may override or be called by a base class
-                    if n.name in CONVENTIONAL or n.name.startswith(CONVENTIONAL_PREFIXES):
-                        continue
-                    if isinstance(parent, ast.ClassDef) and n.name in PROTOCOL:
-                        continue  # file-like, dict-like...: called by whoever uses the object
-                    if isinstance(n, ast.ClassDef) and (n.keywords or n.bases) and any(
-                            isinstance(c, ast.Assign) for c in n.body):
-                        continue  # often registered by a framework
-                    owner = parent.name if isinstance(parent, ast.ClassDef) else None
-                    cands.append((f, block, n, references(n), n.name, owner))
-        out = []
-        spans = defaultdict(list)
+            cands += self.candidates(f, tree, names, selfs)
+        total = Counter()  # `self.x` references, by name
+        for (_, name), v in scoped.items():
+            total[name] += v
+        inside = {}  # id of a candidate -> the candidates around it
+        by_file = defaultdict(list)
+        for c in cands:
+            by_file[c.file].append(c)
+        for group in by_file.values():
+            group.sort(key=lambda c: (first_line(c.node), -c.node.end_lineno))
+            stack = []
+            for c in group:
+                while stack and stack[-1].node.end_lineno < first_line(c.node):
+                    stack.pop()
+                inside[id(c.node)] = list(stack)
+                if isinstance(c.node, DEFS):
+                    stack.append(c)
+
+        def used(c):
+            name = c.name
+            n = refs[name] - c.refs[name] + (test_refs[name] if c.test else 0)
+            if c.others:
+                # `self.x` in a class with its own method x means that method. Drop those
+                # references, except ones to c and ones inside c (already left out above).
+                mine = id(c.cls) if c.cls is not None else None
+                inner = sum(v for (k, x), v in c.scoped.items() if x == name and k != mine)
+                n -= total[name] - (scoped[(mine, name)] if mine else 0) - inner
+            return n > 0
+
+        # gone: dead code. api: public names nothing here uses, which users of the library
+        # may; they are reported, but what they use stays alive.
+        out, gone, api = [], set(), set()
         while True:
-            dead = [c for c in cands if refs[c[4]] - c[3][c[4]] <= 0]
-            for c in dead:
-                spans[c[0]].append((c[2].lineno, c[2].end_lineno, c[2]))
-            dead = [c for c in dead if not any(lo <= c[2].lineno <= hi and r is not c[2]
-                                               for lo, hi, r in spans[c[0]])]
+            dead = [c for c in cands if not used(c)]
             if not dead:
                 break
+            public = {id(c.node) for c in dead if self.api(c)}
+            gone |= {id(c.node) for c in dead} - public
+            api |= public
+            cands = [c for c in cands if id(c.node) not in gone | api]
             for c in dead:
-                refs.subtract(c[3])
-                cands.remove(c)
-            for f, block, n, _, name, owner in dead:
-                kind = ("class" if isinstance(n, ast.ClassDef) else "function"
-                        if isinstance(n, DEFS) else "constant")
-                note = " (only tests use it)" if test_refs[name] else ""
-                public = self.public(f, name, owner)
-                label = PUBLIC if public else f"unused {kind}"
-                edit = None if note or public else removal(block, [n], self.lines[f])
-                if kind == "constant" and not pure(n.value):
-                    edit = None
-                out.append(Finding(label, f, first_line(n), n.end_lineno, f"{name}{note}",
-                                   False, edit, name))
+                around = {id(y.node) for y in inside[id(c.node)]}
+                if around & gone or id(c.node) in public and around & api:
+                    continue  # it goes with the code around it
+                if id(c.node) in public:
+                    out.append(self.dead(c, test_refs, True))
+                    continue
+                (test_refs if c.test else refs).subtract(c.refs)
+                scoped.subtract(c.scoped)
+                for (_, name), v in c.scoped.items():
+                    total[name] -= v
+                for y in inside[id(c.node)]:  # still alive: don't count c twice
+                    y.refs.subtract(c.refs)
+                    y.scoped.subtract(c.scoped)
+                out.append(self.dead(c, test_refs, False))
         return out
+
+    def api(self, c):
+        """Could code outside the project use this candidate?"""
+        return not (c.outer or c.test) and self.public(
+            c.file, c.name, c.cls.name if c.cls is not None else None)
+
+    def candidates(self, f, tree, names, selfs):
+        """Definitions in a file that may be dead. `names` and `selfs` are the file's
+        mentions() and self_references()."""
+        helpers = is_discovered(f)
+        if self.convention(f) or helpers and not test_module(f):
+            return []
+        test, scope, prefixes, out = is_test(f), self.scopes(tree), self.prefixes(), []
+        lines, self_lines, odd = [x[0] for x in names], [x[0] for x in selfs], {}
+        for parent, block in self.blocks(tree):
+            for n in block:
+                if isinstance(n, (ast.Assign, ast.AnnAssign)):
+                    targets = getattr(n, "targets", [getattr(n, "target", None)])
+                    if parent is tree and not helpers and len(targets) == 1 and isinstance(
+                            targets[0], ast.Name) and CONSTANT.match(targets[0].id) and \
+                            n.value is not None:
+                        out.append(Candidate(f, block, n, targets[0].id,
+                                             references(n, None, self.docs)))
+                    continue
+                if not isinstance(n, DEFS):
+                    continue
+                name, owner = n.name, scope[id(n)]
+                cls = owner if isinstance(owner, ast.ClassDef) else None
+                if name.startswith("__") or name in self.text_words or \
+                        name.startswith(prefixes) or decorator_names(n) - WRAPPERS:
+                    continue
+                if name in CONVENTIONAL or name.startswith(CONVENTIONAL_PREFIXES):
+                    continue
+                if helpers and (owner is not tree or isinstance(n, ast.ClassDef) and (
+                        n.bases or n.keywords or name.startswith("Test"))):
+                    continue  # in tests, only plain helpers at the top of the file
+                if cls is not None and (name in PROTOCOL or not self.closed(cls, f)):
+                    continue  # called by a base class, or by whatever uses the object
+                if isinstance(n, ast.ClassDef) and (n.keywords or n.bases) and any(
+                        isinstance(c, ast.Assign) for c in n.body):
+                    continue  # often registered by a framework
+                if isinstance(owner, FUNC) and odd.setdefault(id(owner), dynamic(owner)):
+                    continue
+                out.append(Candidate(
+                    f, block, n, name, within(names, lines, n),
+                    within(selfs, self_lines, n), cls,
+                    owner.name if isinstance(owner, FUNC) else "", test,
+                    cls is None or self.standalone(cls)))
+        return out
+
+    def dead(self, c, test_refs, public):
+        """The finding for a candidate nothing uses."""
+        n, name = c.node, c.name
+        kind = ("class" if isinstance(n, ast.ClassDef) else "function"
+                if isinstance(n, DEFS) else "constant")
+        note = " (only tests use it)" if not c.test and test_refs[name] > 0 else ""
+        label = PUBLIC if public else f"unused {kind}"
+        edit = None if note or public else removal(c.block, [n], self.lines[c.file])
+        if kind == "constant" and not pure(n.value):
+            edit = None
+        where = f" in {c.outer}()" if c.outer else ""
+        return Finding(label, c.file, first_line(n), n.end_lineno, f"{name}{where}{note}",
+                       False, edit, name)
 
     def convention(self, file):
         """Files a framework reads by itself, like Django's settings and migrations."""
@@ -605,10 +982,7 @@ class Project:
                 elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 200:
                     mentioned |= set(WORD.findall(n.value))
         # modules found by name at run time: startswith("cmd_"), f"plugins.cmd_{name}"
-        prefixes = {w for tree in self.trees.values() for n in self.all(tree)
-                    if isinstance(n, ast.Constant) and isinstance(n.value, str)
-                    and n.value.endswith("_") for w in WORD.findall(n.value[-40:])[-1:]
-                    if len(w) >= 3 and w.strip("_")}
+        prefixes = self.prefixes()
         out = []
         for f, src in self.sources.items():
             stem = Path(f).stem

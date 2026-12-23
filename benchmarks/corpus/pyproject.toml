@@ -1,0 +1,15 @@
+[project]
+name = "shopkeeper"
+version = "0.3.0"
+requires-python = ">=3.11"
+dependencies = ["django>=4.2"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+shopkeeper-report = "shopkeeper.cli:report_main"
+
+[tool.shopkeeper.hooks]
+order_paid = "shopkeeper.events:notify_warehouse"
+order_refunded = "shopkeeper.events:handle_refund"
