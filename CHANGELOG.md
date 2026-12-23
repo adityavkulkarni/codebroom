@@ -43,7 +43,8 @@
 - An accuracy benchmark against other dead-code tools in `benchmarks/`: a labelled
   corpus (`RESULTS.md`), and code that the maintainers of Flask, requests, Click,
   HTTPX and Rich deleted as unused (`DELETIONS.md`), with a blind sample of each
-  tool's other reports judged by hand.
+  tool's other reports, and every dead-code claim codebroom makes there, judged
+  by hand.
 
 ### Changed
 - `clean` tidies the blank lines a removal leaves behind.
@@ -57,7 +58,7 @@
   loader; imports with a comment saying why they're there; variables in a file
   that shows its locals (`show_locals=True`, `log_locals=True`); and names in
   `# type:` comments, type stubs, Cython, notebooks and Python files that don't
-  parse.
+  parse. On that benchmark this took away 17 false alarms and no dead code.
 - Files in `examples/`, `docs/`, `scripts/` and similar folders are no longer
   treated as a library's public API.
 - `self.reset()` inside a class that defines `reset` counts only for that

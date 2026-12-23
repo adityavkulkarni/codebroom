@@ -1,7 +1,7 @@
 {
- "note": "Judged blind: neither list said which tool made each report. S59 to S78 is the second draw: codebroom's dead-code claims among two decoys from each other tool. S79 onwards is the third: skylos's reports drawn again, among two decoys from each other tool, after its runs were redone with time to finish.",
+ "note": "Judged blind: neither list said which tool made each report. S59 to S78 is the second draw: codebroom's dead-code claims among two decoys from each other tool. S79 onwards is the third: skylos's reports drawn again, among two decoys from each other tool, after its runs were redone with time to finish. S95 onwards is the fourth, after codebroom's fixes for the false alarms the second draw found: ten of its reports at random, every one of its dead-code claims, and every claim the fixes took away, among two decoys from each other tool, so the list didn't say which claims codebroom still makes. Those claims and the ones it still makes are all of the earlier version's claims, so its ten-claim sample was replaced by the full set. The draws named \"codebroom\" before the fixes are now named \"codebroom before the fixes\".",
  "draws": {
-  "codebroom": [
+  "codebroom before the fixes": [
    "S38",
    "S23",
    "S13",
@@ -12,6 +12,18 @@
    "S12",
    "S47",
    "S29"
+  ],
+  "codebroom": [
+   "S97",
+   "S114",
+   "S111",
+   "S132",
+   "S92",
+   "S77",
+   "S121",
+   "S107",
+   "S134",
+   "S122"
   ],
   "vulture": [
    "S55",
@@ -73,17 +85,91 @@
    "S19",
    "S35"
   ],
-  "codebroom, dead-code claims only": [
-   "S72",
+  "codebroom before the fixes, dead-code claims only": [
+   "S21",
+   "S31",
+   "S50",
+   "S60",
+   "S61",
+   "S62",
    "S65",
+   "S66",
+   "S67",
    "S70",
+   "S72",
    "S74",
    "S77",
-   "S62",
-   "S67",
+   "S81",
+   "S95",
+   "S96",
+   "S98",
+   "S100",
+   "S101",
+   "S104",
+   "S105",
+   "S106",
+   "S109",
+   "S110",
+   "S112",
+   "S115",
+   "S116",
+   "S117",
+   "S118",
+   "S121",
+   "S123",
+   "S127",
+   "S128",
+   "S129",
+   "S130",
+   "S131",
+   "S132",
+   "S133",
+   "S135",
+   "S136"
+  ],
+  "codebroom, dead-code claims only": [
+   "S60",
+   "S70",
+   "S109",
+   "S118",
+   "S135",
    "S66",
+   "S116",
+   "S104",
+   "S130",
+   "S100",
+   "S117",
+   "S110",
+   "S121",
+   "S112",
+   "S101",
+   "S50",
+   "S131",
+   "S77",
+   "S132",
+   "S129"
+  ],
+  "reports the fixes took away": [
+   "S65",
+   "S106",
+   "S96",
+   "S62",
+   "S95",
+   "S105",
+   "S128",
+   "S127",
    "S61",
-   "S60"
+   "S21",
+   "S72",
+   "S74",
+   "S133",
+   "S136",
+   "S115",
+   "S123",
+   "S81",
+   "S67",
+   "S98",
+   "S31"
   ]
  },
  "redrawn": {
@@ -101,6 +187,18 @@
    "S40",
    "S11",
    "S30"
+  ],
+  "codebroom before the fixes, dead-code claims only": [
+   "S72",
+   "S65",
+   "S70",
+   "S74",
+   "S77",
+   "S62",
+   "S67",
+   "S66",
+   "S61",
+   "S60"
   ]
  },
  "keys": {
@@ -761,6 +859,300 @@
    "requests/packages/urllib3/filepost.py",
    41,
    "iter_fields"
+  ],
+  "S95": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   275,
+   "recv_into"
+  ],
+  "S96": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   247,
+   "_decref_socketios"
+  ],
+  "S97": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/segment.py",
+   724,
+   "SegmentLines"
+  ],
+  "S98": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/logging.py",
+   294,
+   "foos"
+  ],
+  "S99": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/containers.py",
+   27,
+   "T"
+  ],
+  "S100": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/compat.py",
+   56,
+   "unquote_plus"
+  ],
+  "S101": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/_export_format.py",
+   75,
+   "_SVG_FONT_FAMILY"
+  ],
+  "S102": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   491,
+   "remove_move"
+  ],
+  "S103": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/auth.py",
+   26,
+   "CONTENT_TYPE_MULTI_PART"
+  ],
+  "S104": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/compat.py",
+   41,
+   "urldefrag"
+  ],
+  "S105": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   298,
+   "_send_until_done"
+  ],
+  "S106": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   100,
+   "SSL_WRITE_BLOCKSIZE"
+  ],
+  "S107": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "src/flask/blueprints.py",
+   561,
+   "app_context_processor"
+  ],
+  "S108": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "src/click/_winconsole.py",
+   168,
+   "_get_error_message"
+  ],
+  "S109": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_helpers.py",
+   25,
+   "PyBytesIO"
+  ],
+  "S110": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/chardet/chardetect.py",
+   20,
+   "open"
+  ],
+  "S111": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/utils.py",
+   169,
+   "from_key_val_list"
+  ],
+  "S112": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "tests/test_requests.py",
+   2243,
+   "webbrowser"
+  ],
+  "S113": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "benchmarks/benchmarks.py",
+   90,
+   "time_text_wide_terminal_no_wrapping"
+  ],
+  "S114": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "src/click/core.py",
+   2147,
+   "add_source"
+  ],
+  "S115": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   209,
+   "is_package"
+  ],
+  "S116": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/compat.py",
+   40,
+   "unquote_plus"
+  ],
+  "S117": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/compat.py",
+   56,
+   "urldefrag"
+  ],
+  "S118": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "httpx/_models.py",
+   1131,
+   "info"
+  ],
+  "S119": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/utils.py",
+   409,
+   "get_unicode_from_response"
+  ],
+  "S120": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "src/flask/sessions.py",
+   15,
+   "te"
+  ],
+  "S121": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/idna/core.py",
+   190,
+   "exception"
+  ],
+  "S122": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "src/flask/json/__init__.py",
+   222,
+   "htmlsafe_dump"
+  ],
+  "S123": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/sessions.py",
+   37,
+   "REDIRECT_STATI"
+  ],
+  "S124": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/idna/compat.py",
+   7,
+   "ToUnicode"
+  ],
+  "S125": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/cells.py",
+   343,
+   "end"
+  ],
+  "S126": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/exceptions.py",
+   64,
+   "URLRequired"
+  ],
+  "S127": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   314,
+   "shutdown"
+  ],
+  "S128": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   308,
+   "sendall"
+  ],
+  "S129": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "tests/test_traceback.py",
+   76,
+   "get_exception"
+  ],
+  "S130": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/compat.py",
+   56,
+   "quote_plus"
+  ],
+  "S131": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/_inspect.py",
+   240,
+   "get_object_types_mro"
+  ],
+  "S132": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/_inspect.py",
+   262,
+   "is_object_one_of_types"
+  ],
+  "S133": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   184,
+   "path"
+  ],
+  "S134": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "httpx/_models.py",
+   848,
+   "iter_lines"
+  ],
+  "S135": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "httpx/_utils.py",
+   428,
+   "warn_deprecated"
+  ],
+  "S136": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   195,
+   "load_module"
   ]
  },
  "verdicts": {
@@ -1139,6 +1531,174 @@
   "S94": [
    "api",
    "deprecated in urllib3 1.6 but still public; nothing here calls it"
+  ],
+  "S95": [
+   "used",
+   "Python 3's socket.SocketIO calls recv_into when reading through makefile(), which this class sets to backport_makefile"
+  ],
+  "S96": [
+   "used",
+   "socket.SocketIO.close() calls it on the socket it wraps; makefile() returns a SocketIO on Python 3"
+  ],
+  "S97": [
+   "api",
+   "public class in rich.segment, announced in the changelog; only tests use it"
+  ],
+  "S98": [
+   "used",
+   "the demo logs the error with tracebacks_show_locals=True, which shows it"
+  ],
+  "S99": [
+   "dead",
+   "a TypeVar nothing in containers.py uses"
+  ],
+  "S100": [
+   "api",
+   "requests.compat re-exports it for its users"
+  ],
+  "S101": [
+   "dead",
+   "private constant nothing reads"
+  ],
+  "S102": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S103": [
+   "api",
+   "public constant in requests.auth; nothing here reads it, but users can import it"
+  ],
+  "S104": [
+   "api",
+   "requests.compat re-exports it for its users (Python 2 branch)"
+  ],
+  "S105": [
+   "used",
+   "sendall calls it, and http.client calls sendall on the socket"
+  ],
+  "S106": [
+   "used",
+   "sendall reads it"
+  ],
+  "S107": [
+   "api",
+   "public Blueprint method; only tests use it"
+  ],
+  "S108": [
+   "used",
+   "_WindowsConsoleWriter.write calls it when WriteConsoleW fails"
+  ],
+  "S109": [
+   "dead",
+   "a test helper class nothing uses"
+  ],
+  "S110": [
+   "dead",
+   "the script never calls open, so the import does nothing"
+  ],
+  "S111": [
+   "api",
+   "public function in requests.utils; only its doctest calls it"
+  ],
+  "S112": [
+   "used",
+   "the import is the test: pytest.raises(ImportError) needs it to run"
+  ],
+  "S113": [
+   "used",
+   "asv runs time_* methods as benchmarks"
+  ],
+  "S114": [
+   "api",
+   "public CommandCollection method"
+  ],
+  "S115": [
+   "used",
+   "the import system calls is_package on the loader (spec_from_loader)"
+  ],
+  "S116": [
+   "api",
+   "requests.compat re-exports it for its users (Python 2 branch)"
+  ],
+  "S117": [
+   "api",
+   "requests.compat re-exports it for its users (Python 3 branch)"
+  ],
+  "S118": [
+   "used",
+   "http.cookiejar calls response.info() on this cookie-compat response"
+  ],
+  "S119": [
+   "api",
+   "documented in docs/api.rst"
+  ],
+  "S120": [
+   "used",
+   "read in a string annotation, \"te.NoReturn\""
+  ],
+  "S121": [
+   "api",
+   "valid_contexto is public in idna; no caller passes exception and the function never reads it"
+  ],
+  "S122": [
+   "api",
+   "public function in flask.json"
+  ],
+  "S123": [
+   "api",
+   "re-exported for backward compatibility, as the comment above it says"
+  ],
+  "S124": [
+   "api",
+   "part of idna's public compat API (vendored)"
+  ],
+  "S125": [
+   "dead",
+   "unpacked in the for loop and never read"
+  ],
+  "S126": [
+   "api",
+   "public exception, exported from requests and documented"
+  ],
+  "S127": [
+   "api",
+   "part of the socket interface WrappedSocket copies; nothing here or in the standard library calls it, but code holding the socket can"
+  ],
+  "S128": [
+   "used",
+   "http.client calls sendall on the connection's socket"
+  ],
+  "S129": [
+   "dead",
+   "a test helper nothing calls"
+  ],
+  "S130": [
+   "api",
+   "requests.compat re-exports it for its users"
+  ],
+  "S131": [
+   "dead",
+   "only get_object_types_mro_as_strings and tests call it, and only tests reach that"
+  ],
+  "S132": [
+   "dead",
+   "only tests call it"
+  ],
+  "S133": [
+   "used",
+   "the import system calls find_module(fullname, path), so the method must accept it"
+  ],
+  "S134": [
+   "api",
+   "documented Response method"
+  ],
+  "S135": [
+   "dead",
+   "private helper nothing calls"
+  ],
+  "S136": [
+   "used",
+   "the import system calls load_module on legacy finders in sys.meta_path"
   ]
  }
 }

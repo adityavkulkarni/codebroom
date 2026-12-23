@@ -230,12 +230,15 @@ other than the current one, for example `codebroom scan path/to/project`.
   parameter because it uses `self._splitchars` instead.
 - **Against code real maintainers deleted:** of 93 functions, classes,
   constants, variables, imports and arguments that the maintainers of those
-  five projects removed as unused, codebroom had reported 55 (59%), and 49 of
-  the 61 private ones (80%), more than any other tool tested. But in a blind
-  sample of 10 of its dead-code claims, only 3 were dead code: 5 were used by
-  something, mostly socket and import hooks that Python calls by name, and 2
-  were public names. Skylos, which searches the code for each name before
-  reporting it, found 59 of the 93 and was wrong once in its sample of 10. See
+  five projects removed as unused, codebroom reports 55 (59%), and 49 of the
+  61 private ones (80%), more than any other tool tested. Its dead-code claims
+  were less reliable: at first, 19 of its 40 claims there were code that
+  something used, mostly socket and import methods that Python calls by name.
+  After fixes for those, it makes 20 claims there: 11 are dead code, 2 are
+  used by something, and 7 are public names. The fixes were made from these
+  same commits, so expect more false alarms on other code. Skylos, which
+  searches the code for each name before reporting it, found 59 of the 93 and
+  was wrong once in a sample of 10 of its reports. See
   `benchmarks/DELETIONS.md`.
 
 These are well-kept projects, so small numbers are expected.

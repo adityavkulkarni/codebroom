@@ -395,7 +395,7 @@ def run_one(tool, repo, parent, timeout):
             if path.is_absolute() and path.resolve().is_relative_to(wd):
                 path = path.resolve().relative_to(wd)
             names = [name or ""]
-            if tool.name == "codebroom" and kind == "import":
+            if tool.parse is compare.parse_codebroom and kind == "import":
                 # one finding per import statement, naming every unused alias: "a, b as c"
                 names = label.split(": ", 1)[-1].split(", ")
             for each in names:
@@ -481,9 +481,10 @@ def render(labels, tools, done, versions, rows, hits, alarms=None):
            "classes, methods, variables, constants, imports and arguments in commits that say "
            "they were unused. Each tool ran on the code as it was just before each deletion. "
            "The question is how many of the deleted items each tool reported.", "",
-           "Unlike `RESULTS.md`, nobody chose these examples with codebroom's rules in mind, "
-           "and codebroom wasn't changed after seeing them. How the items were picked is under "
-           "[Method](#method).", "",
+           "Unlike `RESULTS.md`, nobody chose these examples with codebroom's rules in mind. "
+           "codebroom was changed after this benchmark to fix false alarms it found, not "
+           "to find more of these items, and the version before those fixes has a row of its "
+           "own. How the items were picked is under [Method](#method).", "",
            "| Tool | Found | " + " | ".join(label.capitalize() for _, label in KINDS)
            + " | Private | Public | Seconds per run |",
            "|---|---|" + "---|" * len(KINDS) + "---|---|---|"]
@@ -537,9 +538,11 @@ def render(labels, tools, done, versions, rows, hits, alarms=None):
 
 
 def false_alarms(alarms, shown):
+    alarms = dict(alarms)
     public_first = alarms.pop("public in codebroom's first draw", None)
+    sample = alarms.pop("first claims sample", None)
     again = alarms.pop("redrawn", {})
-    per = max(sum(c.values()) for c in alarms.values())
+    per = max(sum(alarms[t.name].values()) for t in shown if t.name in alarms)
     out = ["## False alarms, from a sample", "",
            f"Finding deleted code is half the job; the other half is not crying wolf. From the "
            f"newest labelled commit in each repository, up to {per} of each tool's other "
@@ -551,25 +554,35 @@ def false_alarms(alarms, shown):
         out += [f"The draw for {tool} was redone {why}. Its new reports were shuffled among two "
                 "reports nobody had judged yet from each other tool, and judged the same way.", ""]
     out += ["| Tool | Dead code | Used (a false alarm) | Public API nothing here uses | Can't tell |",
-           "|---|---|---|---|---|"]
+            "|---|---|---|---|---|"]
+
+    def row(label, c):
+        n = sum(c.values())
+        return (f"| {label} | {c['dead']} / {n} | {c['used']} / {n} | {c['api']} / {n} "
+                f"| {c['unsure']} / {n} |")
     for t in shown:
-        c = alarms.get(t.name)
-        if c is None:
-            continue
-        n = sum(c.values())
-        out.append(f"| {t.name} | {c['dead']} / {n} | {c['used']} / {n} | {c['api']} / {n} "
-                   f"| {c['unsure']} / {n} |")
-    c = alarms.get(CLAIMS)
-    if c:
-        n = sum(c.values())
-        out.append(f"| *{CLAIMS}* | {c['dead']} / {n} | {c['used']} / {n} | {c['api']} / {n} "
-                   f"| {c['unsure']} / {n} |")
+        if t.name in alarms:
+            out.append(row(t.name, alarms[t.name]))
+    for name in (EARLIER, "codebroom"):
+        if claims_of(name) in alarms:
+            out.append(row(f"*{name}: every dead-code claim*", alarms[claims_of(name)]))
+    if REMOVED in alarms:
+        out.append(row("*the claims codebroom's fixes took away*", alarms[REMOVED]))
     if public_first is not None:
+        first = (f" A first sample of 10 of them, drawn after seeing the table above, found "
+                 f"{sample['dead']} dead, {sample['used']} used and {sample['api']} public API."
+                 if sample else "")
         out += ["", f"codebroom lists public names that nothing in the project uses on their own, "
                 f"as *{PUBLIC_KIND}*, and never counts them as dead code: {public_first} of its "
-                "first 10 came from that list. So the last row is a second draw, made after "
-                "seeing the table above, from codebroom's other reports only. Those were "
-                "shuffled among two fresh reports from each other tool and judged the same way."]
+                "first 10 came from that list. So its other reports, its dead-code claims, were "
+                f"judged on their own.{first} codebroom was then changed to stop the kinds of false "
+                "alarm that sample found (see *Where codebroom went wrong*), which took away half "
+                "its claims at these commits and added none. Every claim of both versions was "
+                "then judged: the ones the fixes took away and the ones that remained went into "
+                "one list, with two fresh reports from each other tool, so it didn't show which "
+                "claims the current codebroom still makes. Its row of 10 reports is a new draw, "
+                "made like the others. These five commits are the ones that sample came from, so "
+                "the current codebroom's figures here may be kinder than on other code."]
     out += ["", "*Public API* reports are right that nothing in the repository uses the name, "
             "but these are libraries: deleting a public name breaks their users. With samples "
             "this small, read the table as a rough guide; the false-alarm rates in `RESULTS.md` "
@@ -639,17 +652,42 @@ def newest(labels):
                       key=lambda c: c["date"]) for repo, data in labels["repos"].items()}
 
 
+EARLIER = "codebroom before the fixes"
+# The first three draws were made when "codebroom" meant the version now called EARLIER. To
+# draw them again, read its results under that name, and leave the tool out that was added later.
+THEN = {"codebroom": EARLIER}
+CLAIMS = "codebroom, dead-code claims only"
+PUBLIC_KIND = "public, unused inside this project"
+
+
+def claims_of(tool):
+    return f"{tool}, dead-code claims only"
+
+
+def tools_then():
+    return [t for t in compare.tools() if t.name != EARLIER]
+
+
+def pool_of(name, labels, done, claims_only=False):
+    """A tool's reports, in the newest labelled commit of each repository, that no label
+    explains. With claims_only, not codebroom's list of public names nothing uses."""
+    pool = set()
+    for repo, c in newest(labels).items():
+        r = done.get(f"{name}|{repo}|{c['parent']}")
+        items = [i for i in c["items"] if not i["excluded"]]
+        for f in (r["findings"] if r and not r["error"] else []):
+            public = len(f) > 4 and f[4].startswith(PUBLIC_KIND)
+            if f[3] and not (claims_only and public) and not any(found_by(i, [f]) for i in items):
+                pool.add((repo, c["parent"], f[0], f[1], f[3]))
+    return pool
+
+
 def drawn(labels, done, per_tool, seed):
-    """{tool: [(repo, parent, file, line, name), ...]}: reports no label explains, at random."""
+    """The first draw: {tool: [(repo, parent, file, line, name), ...]}, reports no label
+    explains, at random."""
     rng, picks, pools = random.Random(seed), {}, {}
-    for t in compare.tools():
-        pool = set()
-        for repo, c in newest(labels).items():
-            r = done.get(f"{t.name}|{repo}|{c['parent']}")
-            items = [i for i in c["items"] if not i["excluded"]]
-            for f in (r["findings"] if r and not r["error"] else []):
-                if f[3] and not any(found_by(i, [f]) for i in items):
-                    pool.add((repo, c["parent"], f[0], f[1], f[3]))
+    for t in tools_then():
+        pool = pool_of(THEN.get(t.name, t.name), labels, done)
         if t.base and pools.get(t.base) == pool:
             continue  # a variant that reports exactly what its base tool does
         pools[t.name] = pool
@@ -657,57 +695,33 @@ def drawn(labels, done, per_tool, seed):
     return picks
 
 
-CLAIMS = "codebroom, dead-code claims only"
-
-
 def claims(labels, done, per_tool, seed):
-    """codebroom keeps public names nothing uses in a list of their own and never counts them
-    as dead. This draws from its other reports only, avoiding the first draw, plus decoys:
-    two more reports per other tool, so the list still doesn't say whose report is whose."""
+    """The second draw. codebroom keeps public names nothing uses in a list of their own and
+    never counts them as dead. This draws from its other reports only, avoiding the first draw,
+    plus decoys: two more reports per other tool, so the list still doesn't say whose is whose."""
     first = drawn(labels, done, per_tool, seed)
     seen = {k for picks in first.values() for k in picks}
     rng, picks = random.Random(seed + 2), {}
-    for t in compare.tools():
+    for t in tools_then():
         if t.name not in first:
             continue
-        pool = set()
-        for repo, c in newest(labels).items():
-            r = done.get(f"{t.name}|{repo}|{c['parent']}")
-            items = [i for i in c["items"] if not i["excluded"]]
-            for f in (r["findings"] if r and not r["error"] else []):
-                key = (repo, c["parent"], f[0], f[1], f[3])
-                public = len(f) > 4 and f[4].startswith(PUBLIC_KIND)
-                if f[3] and key not in seen and not public and not any(found_by(i, [f]) for i in items):
-                    pool.add(key)
-        name = CLAIMS if t.name == "codebroom" else t.name
-        picks[name] = rng.sample(sorted(pool), min(per_tool if t.name == "codebroom" else 2, len(pool)))
+        mine = t.name == "codebroom"
+        pool = pool_of(THEN.get(t.name, t.name), labels, done, claims_only=mine) - seen
+        name = CLAIMS if mine else t.name
+        picks[name] = rng.sample(sorted(pool), min(per_tool if mine else 2, len(pool)))
         seen |= set(picks[name])
     return picks
 
 
-PUBLIC_KIND = "public, unused inside this project"
-
-
-def pool_of(name, labels, done):
-    """A tool's reports, in the newest labelled commit of each repository, that no label explains."""
-    pool = set()
-    for repo, c in newest(labels).items():
-        r = done.get(f"{name}|{repo}|{c['parent']}")
-        items = [i for i in c["items"] if not i["excluded"]]
-        for f in (r["findings"] if r and not r["error"] else []):
-            if f[3] and not any(found_by(i, [f]) for i in items):
-                pool.add((repo, c["parent"], f[0], f[1], f[3]))
-    return pool
-
-
 def redrawn(labels, done, tool, per_tool, seed, judged_keys):
-    """Draw one tool's reports again after its runs were redone (seed + 4), plus two reports
-    nobody has judged yet from each other tool, so the list still doesn't say whose is whose."""
+    """The third draw: one tool's reports again after its runs were redone (seed + 4), plus two
+    reports nobody has judged yet from each other tool, so the list still doesn't say whose is
+    whose."""
     rng = random.Random(seed + 4)
-    pools = {t.name: pool_of(t.name, labels, done) for t in compare.tools()}
+    pools = {t.name: pool_of(THEN.get(t.name, t.name), labels, done) for t in tools_then()}
     picks = {tool: rng.sample(sorted(pools[tool]), min(per_tool, len(pools[tool])))}
     seen = set(picks[tool]) | judged_keys
-    for t in compare.tools():
+    for t in tools_then():
         if t.name == tool or (t.base and pools.get(t.base) == pools[t.name]):
             continue
         fresh = sorted(pools[t.name] - seen)
@@ -716,13 +730,48 @@ def redrawn(labels, done, tool, per_tool, seed, judged_keys):
     return picks
 
 
+REMOVED = "reports the fixes took away"
+
+
+def after_fixes(labels, done, per_tool, seed, judged_keys):
+    """The fourth draw, after codebroom's fixes for the false alarms found above (seed + 6):
+    up to per_tool of its reports at random; every one of its dead-code claims, and every claim
+    of EARLIER's that it no longer makes, so both versions' claims are judged in full; and two
+    reports nobody has judged yet from each other tool. Shuffled together, the list doesn't say
+    whose report is whose, or whether the current codebroom still makes it."""
+    rng = random.Random(seed + 6)
+    pools = {t.name: pool_of(t.name, labels, done) for t in compare.tools()}
+    mine = pool_of("codebroom", labels, done, claims_only=True)
+    picks = {"codebroom": rng.sample(sorted(pools["codebroom"]),
+                                     min(per_tool, len(pools["codebroom"]))),
+             CLAIMS: sorted(mine),
+             REMOVED: sorted(pools[EARLIER] - pools["codebroom"])}
+    seen = {k for ks in picks.values() for k in ks} | judged_keys
+    for t in compare.tools():
+        if t.name in ("codebroom", EARLIER) or (t.base and pools.get(t.base) == pools[t.name]):
+            continue
+        fresh = sorted(pools[t.name] - seen)
+        picks[t.name] = rng.sample(fresh, min(2, len(fresh)))
+        seen |= set(picks[t.name])
+    return picks
+
+
 def sample(repos, labels_path, cache, out, per_tool, seed, keep, second=False, redraw=None,
-           verdicts_path=None):
+           verdicts_path=None, after=False):
     """Write the drawn reports as one shuffled list, without saying which tool made them."""
     labels = json.loads(Path(labels_path).read_text("utf-8"))
     done = json.loads(Path(cache).read_text("utf-8"))
     by_name = {Path(r).name: r for r in repos}
-    if redraw:
+    if after:
+        data = json.loads(Path(verdicts_path).read_text("utf-8"))
+        old = {tuple(k): sid for sid, k in data["keys"].items()}
+        picks = after_fixes(labels, done, per_tool, seed, set(old))
+        keys = sorted({k for ks in picks.values() for k in ks if k not in old})
+        random.Random(seed + 7).shuffle(keys)
+        start = 1 + max(int(sid[1:]) for sid in data["keys"])
+        Path(out).with_suffix(".draw.json").write_text(json.dumps(  # every pick, judged or not
+            {name: [list(k) for k in ks] for name, ks in picks.items()}, indent=1) + "\n", "utf-8")
+    elif redraw:
         data = json.loads(Path(verdicts_path).read_text("utf-8"))
         old = {tuple(k): sid for sid, k in data["keys"].items()}
         picks = redrawn(labels, done, redraw, per_tool, seed, set(old))
@@ -769,7 +818,7 @@ def sample(repos, labels_path, cache, out, per_tool, seed, keep, second=False, r
 
 
 def judged(labels, done, verdicts_path):
-    """{tool: Counter(verdict)} over the reports drawn for each tool. The draws are kept with
+    """{draw: Counter(verdict)} over the reports drawn for each tool. The draws are kept with
     the verdicts, so rerunning one tool can't change which reports count for another."""
     from collections import Counter
     data = json.loads(Path(verdicts_path).read_text("utf-8"))
@@ -777,12 +826,14 @@ def judged(labels, done, verdicts_path):
            for tool, sids in data["draws"].items()}
     said = {}
     for repo, c in newest(labels).items():
-        r = done.get(f"codebroom|{repo}|{c['parent']}") or {"findings": []}
+        r = done.get(f"{EARLIER}|{repo}|{c['parent']}") or {"findings": []}
         for f in r["findings"]:
             said[(repo, c["parent"], f[0], f[1], f[3])] = f[4] if len(f) > 4 else ""
     out["public in codebroom's first draw"] = sum(
-        1 for sid in data["draws"]["codebroom"]
+        1 for sid in data["draws"][EARLIER]
         if said.get(tuple(data["keys"][sid]), "").startswith(PUBLIC_KIND))
+    out["first claims sample"] = Counter(
+        data["verdicts"][sid][0] for sid in data["replaced draws"].get(claims_of(EARLIER), []))
     out["redrawn"] = data.get("redrawn", {})
     return out
 
@@ -812,6 +863,9 @@ def main():
                     help="draw codebroom's dead-code claims only, among decoys")
     sp.add_argument("--redraw", metavar="TOOL",
                     help="draw this tool's reports again, after its runs were redone")
+    sp.add_argument("--after-fixes", action="store_true",
+                    help="draw codebroom's reports and claims after its false-alarm fixes, with "
+                         "the reports the fixes took away, among decoys")
     sp.add_argument("--verdicts", default=HERE / "deletions" / "verdicts.json")
     for p in (r, sp):
         p.add_argument("--per-tool", type=int, default=10)
@@ -821,7 +875,7 @@ def main():
         mine(args.repos, args.out)
     elif args.cmd == "sample":
         sample(args.repos, args.labels, args.cache, args.out, args.per_tool, args.seed, args.keep,
-               args.second, args.redraw, args.verdicts)
+               args.second, args.redraw, args.verdicts, args.after_fixes)
     else:
         run(args.repos, args.labels, args.out, args.tool, args.workers, args.timeout, args.cache,
             args.verdicts)

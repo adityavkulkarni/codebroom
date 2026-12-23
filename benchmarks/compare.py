@@ -33,7 +33,10 @@ ARGS = ""  # options worth repeating in the report's header
 TOOLS_VENV = HERE / ".venv-tools"
 PROJECT_VENV = HERE.parent / ".venv"
 BIN = "Scripts" if os.name == "nt" else "bin"
-PINS = ["vulture==2.16", "deadcode==2.7.0", "skylos==5.13.0", "chokkin==0.7.14"]
+# codebroom as it was before the fixes for the false alarms DELETIONS.md found, to compare
+EARLIER = "e76436edde4d0b44ab9e2c9f6619ebb146415cce"
+PINS = ["vulture==2.16", "deadcode==2.7.0", "skylos==5.13.0", "chokkin==0.7.14",
+        f"codebroom @ git+https://github.com/adityavkulkarni/codebroom@{EARLIER}"]
 CATEGORIES = ("import", "function", "class", "unreachable", "variable", "argument", "constant")
 MARK = re.compile(r"#\s*expect:\s*dead(?:-arg\s+(\w+))?(\s+chain)?\s*$")
 FUNC = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -302,6 +305,9 @@ def tools():
     return [
         Tool("codebroom", PROJECT_VENV / BIN / "codebroom", ["scan", ".", "--json"],
              parse_codebroom, "`scan --json`; editable install, so this is the current source"),
+        Tool("codebroom before the fixes", t / "codebroom", ["scan", ".", "--json"],
+             parse_codebroom, f"as above, at commit `{EARLIER[:7]}`, before the fixes for the "
+             "false alarms that `DELETIONS.md` found", "codebroom"),
         Tool("vulture", t / "vulture", ["."], parse_vulture, "defaults (`--min-confidence 0`)"),
         Tool("vulture --min-confidence 60", t / "vulture", [".", "--min-confidence", "60"],
              parse_vulture, "`--min-confidence 60`", "vulture"),
@@ -331,7 +337,21 @@ def version_of(tool, exe):
     out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                          env=ENV)
     found = re.search(r"\d+\.\d+(\.\d+)?", out.stdout + out.stderr)
-    return found[0] if found else "?"
+    version = found[0] if found else "?"
+    return f"{version} at {EARLIER[:7]}" if tool.base == "codebroom" else version
+
+
+def unlabel(root):
+    """Take the `# expect:` labels out of a copy of the corpus, so that no tool can read them:
+    one that reads comments would take a label for a comment of the code's own. Every line
+    stays where it was."""
+    for p in root.rglob("*.py"):
+        out = []
+        for line in p.read_bytes().decode("utf-8").splitlines(keepends=True):
+            if m := MARK.search(line):
+                line = line[:m.start()].rstrip() + line[len(line.rstrip("\r\n")):]
+            out.append(line)
+        p.write_bytes("".join(out).encode("utf-8"))
 
 
 def run(tool, corpus, runs):
@@ -344,6 +364,7 @@ def run(tool, corpus, runs):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             wd = Path(tmp).resolve() / "corpus"  # a fresh copy, so no tool sees another's caches
             shutil.copytree(CORPUS, wd, ignore=shutil.ignore_patterns("__pycache__"))
+            unlabel(wd)
             start = time.perf_counter()
             p = subprocess.run([exe, *tool.args], cwd=wd, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", env=ENV)
@@ -536,7 +557,8 @@ def methodology(done):
         "application, not a library.",
         "- **Ground truth** is inline: `# expect: dead` where a dead item starts, "
         "`# expect: dead-arg NAME` for an unused argument, a trailing `chain` for code only "
-        "other dead code uses. Dead means it can be deleted without changing behaviour "
+        "other dead code uses. Each tool runs on a fresh copy with the labels taken out and "
+        "every line where it was. Dead means it can be deleted without changing behaviour "
         "(arguments: together with what callers pass). The category is read from the code "
         "on that line. Everything unmarked is live, including traps that fool naive tools: "
         "`getattr` with literal and f-string names, `__getattr__` dispatch, names only in "

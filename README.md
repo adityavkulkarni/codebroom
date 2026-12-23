@@ -188,43 +188,48 @@ constants, variables, imports and arguments in commits that say they were unused
 tool ran on the code as it was just before each deletion
 ([benchmarks/DELETIONS.md](benchmarks/DELETIONS.md)):
 
-| Tool | Found | Found in private code | Of 10 sampled reports: dead | used by something |
-|---|---|---|---|---|
-| Skylos 5.13 | 59 (63%) | 47 of 61 (77%) | 5 | 1 |
-| Skylos 5.13, `--no-grep-verify` | 59 (63%) | 47 (77%) | 3 | 5 |
-| codebroom 0.2.0 | 55 (59%) | 49 (80%) | 3 | 5 |
-| deadcode 2.7 | 52 (56%) | 27 (44%) | 0 | 7 |
-| Vulture 2.16 | 40 (43%) | 15 (25%) | 0 | 10 |
-| chokkin 0.7 | 22 (24%) | 5 (8%) | 4 | 1 |
+| Tool | Found | Found in private code | Reports judged | Dead | Used by something |
+|---|---|---|---|---|---|
+| Skylos 5.13 | 59 (63%) | 47 of 61 (77%) | 10 | 5 | 1 |
+| Skylos 5.13, `--no-grep-verify` | 59 (63%) | 47 (77%) | 10 | 3 | 5 |
+| codebroom 0.2.0 | 55 (59%) | 49 (80%) | 20 (every claim) | 11 | 2 |
+| codebroom, before the fixes below | 55 (59%) | 49 (80%) | 40 (every claim) | 11 | 19 |
+| deadcode 2.7 | 52 (56%) | 27 (44%) | 10 | 0 | 7 |
+| Vulture 2.16 | 40 (43%) | 15 (25%) | 10 | 0 | 10 |
+| chokkin 0.7 | 22 (24%) | 5 (8%) | 10 | 4 | 1 |
 
-The samples were picked at random from each tool's other reports and judged without knowing
-which tool made them; the rest of each sample were public names nothing in the repository
-uses. codebroom's sample is of its dead-code claims only, since it lists unused public names
-separately and doesn't call them dead.
+Reports were judged at the newest of these commits in each repository, without knowing which
+tool made them. Each other tool's 10 were picked at random from its other reports. codebroom
+lists unused public names separately and doesn't call them dead, so every report it does call
+dead was judged instead. The rest of each set were public API that nothing in the repository
+uses.
 
 What that means:
 
-- **Skylos is the most accurate.** It found as many deleted items as any tool, and only 1 of
-  its 10 sampled reports was a false alarm, because it searches the code for each name before
-  reporting it. It is also the slowest: 85 seconds a run here without ripgrep, against about
-  2 for codebroom.
+- **Skylos found the most deleted items**, and only 1 of its 10 sampled reports was a false
+  alarm, because it searches the code for each name before reporting it. It is also the
+  slowest: 85 seconds a run here without ripgrep, against about 2 for codebroom.
 - **codebroom finds the most dead private code**, the kind that is safe to delete: 49 of 61,
   two more than Skylos. It misses public names in libraries on purpose, because other
   people's code may use them. It lists those separately, as *public, unused inside this
   project*, and doesn't count them as dead.
-- **codebroom is wrong too often.** Of its 10 sampled dead-code claims, 5 were code that
-  something did use:
-  - three socket and import hooks that Python calls by name, in the copies of urllib3
-    and six that requests used to bundle
+- **This benchmark showed codebroom was wrong too often, so it was fixed.** Before the fixes,
+  19 of its 40 dead-code claims here were code that something used. 17 were of three kinds,
+  which codebroom now leaves alone:
+  - socket and import methods that Python calls by name, and what they use, in the copies
+    of urllib3 and six that requests used to bundle
   - an import kept for its side effect, as the comment above it says
-  - a variable an example prints with `log_locals=True`
+  - variables that examples and demos display with `show_locals=True` and the like
 
-  Two more were public names. Review findings before deleting, and use `clean --test` so
-  the tests catch a bad removal.
-- Nobody picked these examples with codebroom in mind, and codebroom wasn't changed after
-  seeing them. On the labelled corpus in [benchmarks/RESULTS.md](benchmarks/RESULTS.md),
-  codebroom finds 42 of 42 with no false alarms, but its rules were tuned there, so that
-  score is optimistic.
+  The fixes took away those 17 false alarms and 3 public names, but no dead code, and
+  codebroom still finds the same 55 deleted items. On Python's standard library and 30 other
+  projects, they took away 45 reports, each checked by hand, and added none.
+- **It is still wrong sometimes.** 2 of the 20 claims left are code that something uses, and
+  7 are public names. The fixes were made from these same commits, so expect more false
+  alarms on other code. Review findings before deleting, and use `clean --test` so the tests
+  catch a bad removal.
+- On the labelled corpus in [benchmarks/RESULTS.md](benchmarks/RESULTS.md), codebroom finds
+  42 of 42 with no false alarms, but its rules were tuned there, so that score is optimistic.
 
 It also runs cleanly on HTTPie and on Python 3.14's whole standard library, tests included:
 60,736 functions in 2,232 files analysed for complexity, with no errors.
