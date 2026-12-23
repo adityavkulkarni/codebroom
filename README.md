@@ -153,9 +153,11 @@ Put `# codebroom: ignore` on a line, or on the line above, to keep it.
   files it would edit, unless you add `--force`.
 - `--aggressive --apply` requires `--test`. Tests run before and after; if they
   fail after, every file is put back.
-- A name counts as used if it appears anywhere: code, strings, config files or
-  templates. Docstrings don't count, unless they hold doctests. `self.save()`
-  inside a class with its own `save` counts for that class only.
+- A name counts as used if it appears anywhere: code, strings, `# type:`
+  comments, config files, templates, type stubs, Cython, notebooks' code cells,
+  and Python files it can't parse. Docstrings don't count, unless they hold
+  doctests. `self.save()` inside a class with its own `save` counts for that
+  class only.
 - Left alone: functions with decorators that register them (routes, fixtures,
   tasks), methods that a class from another package could call, protocol
   methods (`read`, `keys`, `__len__`...), `Protocol` interfaces and abstract
@@ -163,6 +165,12 @@ Put `# codebroom: ignore` on a line, or on the line above, to keep it.
   (`getattr(self, f"cmd_{verb}")`), and names frameworks find by convention
   (Django, pytest, IPython, asv). Decorators that only wrap, like `@dataclass`
   and `@lru_cache`, don't hide dead code.
+- Also left alone, because something outside the project's code uses them:
+  methods of a class that copies a socket, an SSL context or an import finder,
+  which the standard library calls by name, or of a class that only a type
+  stub or a config file names; an import with a comment saying why it's there;
+  and local variables in a file that shows them, with Rich's `show_locals=True`
+  or `log_locals=True`.
 - A project module imported for its side effects, like Django's
   `from . import signals`, is never removed automatically.
 

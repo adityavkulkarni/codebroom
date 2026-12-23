@@ -4,6 +4,7 @@ import collections.abc as abc
 from bisect import bisect_left, bisect_right
 import importlib.metadata as md
 import io
+import json
 import re
 import tomllib
 import warnings
@@ -18,6 +19,10 @@ SKIP_DIRS = {".git", ".venv", "venv", "env", "node_modules", "__pycache__", "bui
              ".pytest_cache", ".hg", ".svn"}
 TEXT_TYPES = {".toml", ".cfg", ".ini", ".yaml", ".yml", ".html", ".jinja", ".jinja2", ".j2",
               ".json", ".env", ".conf"}
+# code codebroom reads only as words: type stubs and Cython (notebooks are read cell by cell)
+CODE_TYPES = {".pyi", ".pyx", ".pxd", ".pxi"}
+# `x = []  # type: List[Item]`: type checkers read these comments as code
+TYPE_COMMENT = re.compile(r"#\s*type:([^\n]*)")
 # files without an extension that name code: `web: gunicorn app:app`, FLASK_APP=app:create
 TEXT_NAMES = {"Procfile", "Dockerfile", "Containerfile", "Makefile", "justfile", "Jenkinsfile",
               ".flaskenv", ".env"}
@@ -54,6 +59,47 @@ PROTOCOL = {name for t in (io.IOBase, io.RawIOBase, io.BufferedIOBase, io.TextIO
                            abc.MutableMapping, abc.MutableSequence, abc.MutableSet, abc.Iterator,
                            abc.Generator, abc.AsyncGenerator)
             for name in dir(t)}
+# the import system calls these on any finder or loader in sys.meta_path or sys.path_hooks
+IMPORT_HOOKS = {"find_spec", "find_module", "find_loader", "create_module", "exec_module",
+                "load_module"}
+PROTOCOL |= IMPORT_HOOKS
+# Interfaces the standard library calls by name on any object that copies them, without the
+# object inheriting anything: sockets (Python 2's socket file objects call recv(), PyPy's call
+# _reuse() and _drop()), SSL contexts, and import finders and loaders. A class copies one when it
+# defines two of the methods that set it apart (the first set of each pair). Then all its
+# methods named in either set count as used, even if nothing in the project calls them.
+INTERFACES = (
+    ({"recv", "recv_into", "recvfrom", "recvfrom_into", "recvmsg", "recvmsg_into", "sendall",
+      "sendto", "sendmsg", "sendfile", "makefile", "settimeout", "gettimeout", "setblocking",
+      "getblocking", "setsockopt", "getsockopt", "getpeername", "getsockname", "connect_ex",
+      "get_inheritable", "set_inheritable", "ioctl", "do_handshake", "getpeercert", "unwrap",
+      "selected_alpn_protocol", "selected_npn_protocol", "shared_ciphers", "get_channel_binding",
+      "verify_client_post_handshake", "get_verified_chain", "get_unverified_chain",
+      "session_reused", "server_hostname", "server_side", "_decref_socketios", "_reuse",
+      "_drop"},
+     {"accept", "bind", "close", "connect", "detach", "dup", "family", "fileno", "listen",
+      "proto", "send", "share", "shutdown", "timeout", "type", "cipher", "compression",
+      "context", "pending", "read", "session", "version", "write"}),
+    ({"load_cert_chain", "load_default_certs", "load_dh_params", "load_verify_locations",
+      "set_alpn_protocols", "set_ciphers", "set_default_verify_paths", "set_ecdh_curve",
+      "set_npn_protocols", "set_servername_callback", "set_psk_client_callback",
+      "set_psk_server_callback", "wrap_socket", "wrap_bio", "get_ca_certs", "get_ciphers",
+      "cert_store_stats", "session_stats", "check_hostname", "verify_mode", "verify_flags",
+      "sni_callback", "hostname_checks_common_name", "keylog_filename", "post_handshake_auth",
+      "sslsocket_class", "sslobject_class", "minimum_version", "maximum_version", "num_tickets",
+      "security_level"},
+     {"options", "protocol"}),
+    ({"find_spec", "find_module", "find_loader", "load_module", "module_repr", "create_module",
+      "exec_module", "is_package", "get_code", "get_source", "get_filename",
+      "get_resource_reader", "invalidate_caches", "path_mtime", "path_stats", "source_to_code",
+      "find_distributions"},
+     {"get_data", "set_data"}),
+)
+# keyword arguments that show a function's local variables: Rich's print_exception(), install()
+# and RichHandler, console.log(log_locals=True), and the traceback module's capture_locals
+LOCALS_SHOWN = {"show_locals", "log_locals", "tracebacks_show_locals", "capture_locals"}
+# comments that are instructions to a tool, not a reason for an import
+DIRECTIVES = ("type:", "fmt:", "pyright:", "mypy:")
 # modules Django (and similar frameworks) find by name, without an import
 DISCOVERED = {"models", "admin", "apps", "urls", "views", "signals", "tasks", "forms",
               "serializers", "receivers", "handlers", "wsgi", "asgi", "manage", "settings",
@@ -103,16 +149,40 @@ def load(root, config=None):
     return sources, skipped
 
 
-def load_text(root, config=None):
-    """Words in config, template and doc files count as references."""
+def load_text(root, config=None, unparsed=()):
+    """Words in config and template files count as references, and so do words in code that
+    codebroom doesn't parse: type stubs, Cython, notebooks' code cells, and the Python files in
+    `unparsed`, which load() couldn't read (Python 2, say)."""
     words = set()
     root = Path(root)
     for path in root.rglob("*"):
         rel = path.relative_to(root)
-        if (path.suffix in TEXT_TYPES or path.name in TEXT_NAMES) and not _skipped(
-                rel, config) and path.is_file():
-            if path.stat().st_size < 1_000_000:
+        if (path.suffix in TEXT_TYPES or path.suffix in CODE_TYPES or path.suffix == ".ipynb"
+                or path.name in TEXT_NAMES) and not _skipped(rel, config) and path.is_file():
+            if path.suffix == ".ipynb":
+                words |= notebook_words(path)
+            elif path.stat().st_size < 1_000_000:
                 words |= set(WORD.findall(path.read_text("utf-8", "ignore")))
+    for rel in unparsed:
+        path = root / rel
+        if path.is_file() and path.stat().st_size < 1_000_000:
+            words |= set(WORD.findall(path.read_text("utf-8", "ignore")))
+    return words
+
+
+def notebook_words(path):
+    """Words in a Jupyter notebook's code cells; not in its outputs, which aren't code."""
+    if path.stat().st_size > 50_000_000:
+        return set()
+    try:
+        cells = json.loads(path.read_text("utf-8", "ignore")).get("cells", [])
+    except (ValueError, AttributeError):
+        return set()
+    words = set()
+    for cell in cells if isinstance(cells, list) else ():
+        if isinstance(cell, dict) and cell.get("cell_type") == "code":
+            source = cell.get("source", "")
+            words |= set(WORD.findall("".join(source) if isinstance(source, list) else str(source)))
     return words
 
 
@@ -372,6 +442,38 @@ def _suppressed(line):
     return bool(m) and not m.group(1)
 
 
+def _comment(line):
+    """The text of a line's comment, or None. For lines without strings, such as imports."""
+    i = line.find("#")
+    return None if i < 0 else line[i + 1:].strip()
+
+
+def _imports(line):
+    return line.lstrip().startswith(("import ", "from "))
+
+
+def explained(lines, node, alias):
+    """Does a comment say why this import is there? A comment at the end of the line does,
+    unless it is an instruction to a tool, like `# type: ignore`. So does a comment just above
+    the import, unless it heads a group of imports (`# Third-party`), sits at the top of the
+    file (a licence, say), or is itself a commented-out import."""
+    note = _comment(lines[alias.lineno - 1])
+    if note and not note.startswith(DIRECTIVES):
+        return True
+    i = node.lineno - 2  # the line above, counted from 0
+    if i < 0 or not lines[i].lstrip().startswith("#"):
+        return False
+    top = i
+    while top > 0 and lines[top - 1].lstrip().startswith("#"):
+        top -= 1
+    if top == 0 or any(_imports(lines[j].lstrip()[1:]) for j in range(top, i + 1)):
+        return False
+    if _imports(lines[top - 1]):
+        return True  # between two imports, a comment is about the next one
+    after = lines[node.end_lineno] if node.end_lineno < len(lines) else ""
+    return not _imports(after)  # a heading has a group of imports under it, not just one
+
+
 class Project:
     def __init__(self, sources, text_words=(), library=False, config=None):
         self.sources = sources
@@ -389,6 +491,39 @@ class Project:
         self._complexity = None
         self._nodes, self._blocks = {}, {}
         self._scopes, self._prefixes, self._classes, self._docs = {}, None, None, None
+        self._copied, self._typed = {}, {}
+
+    def copied(self, cls):
+        """Names of the methods a class keeps because it, or a class it inherits from in the
+        project, copies a standard interface (see INTERFACES)."""
+        if id(cls) not in self._copied:
+            up, _ = self.family(cls.name)
+            names = {m.name for c in [cls, *(c for _, c in up)] for m in methods_of(c)}
+            self._copied[id(cls)] = set().union(*(marks | extra for marks, extra in INTERFACES
+                                                  if len(names & marks) >= 2))
+        return self._copied[id(cls)]
+
+    def type_comments(self, file):
+        """(line, name) for each name in the file's `# type:` comments, by line."""
+        if file not in self._typed:
+            src, out = self.sources[file], []
+            if "type:" in src:
+                ends = None
+                for m in TYPE_COMMENT.finditer(src):
+                    if m[1].strip().startswith("ignore"):
+                        continue
+                    if ends is None:
+                        ends = [e.end() for e in re.finditer("\n", src)]
+                    line = bisect_right(ends, m.start()) + 1
+                    out += [(line, w) for w in WORD.findall(m[1])]
+            self._typed[file] = out
+        return self._typed[file]
+
+    def shows_locals(self, file):
+        """Does the file turn on a display of local variables, such as Rich's
+        print_exception(show_locals=True)? Then a variable may be there only to be seen."""
+        return any(isinstance(n, ast.keyword) and n.arg in LOCALS_SHOWN and isinstance(
+            n.value, ast.Constant) and n.value.value is True for n in self.all(self.trees[file]))
 
     @property
     def docs(self):
@@ -602,6 +737,7 @@ class Project:
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in self.docs:
                 used |= set(WORD.findall(n.value))
         used |= self.exported[file] or set()
+        used |= {name for _, name in self.type_comments(file)}
         in_try = {id(c) for n in self.all(tree) if isinstance(n, ast.Try) for c in ast.walk(n)}
         # a file importing names only so other files can use them is a re-export
         # shim (like compat.py); its other unused imports may be deliberate too
@@ -619,7 +755,8 @@ class Project:
                     continue
                 dead = [a for a in n.names if a.name != "*" and a.asname != a.name
                         and (a.asname or a.name.split(".")[0]) not in used
-                        and not self.reexported(stem, a.asname or a.name)]
+                        and not self.reexported(stem, a.asname or a.name)
+                        and not explained(lines, n, a)]
                 if not dead:
                     continue
                 keep = [a for a in n.names if all(a is not d for d in dead)]
@@ -732,6 +869,8 @@ class Project:
         """Local variables that are set but never read."""
         if is_discovered(file):
             return []  # tests often keep a result only to show the call works
+        if self.shows_locals(file):
+            return []
         tree, lines, out = self.trees[file], self.lines[file], []
         owner = {id(s): b for _, b in self.blocks(tree) for s in b}
         for fn in self.all(tree):
@@ -799,7 +938,7 @@ class Project:
                 cls, deco = scope[id(fn)], decorator_names(fn)
                 if isinstance(cls, ast.ClassDef):
                     if deco - WRAPPERS or defined[fn.name] > 1 or fn.name in PROTOCOL or \
-                            not self.standalone(cls):
+                            not self.standalone(cls) or fn.name in self.copied(cls):
                         continue
                 elif fn.decorator_list:
                     continue
@@ -825,15 +964,26 @@ class Project:
     def unused_definitions(self):
         """Names nothing refers to. Repeats, so chains of dead code are found."""
         refs, test_refs, scoped, cands = Counter(), Counter(), Counter(), []
+        own = {}  # id of a class named in text -> how often the class names itself
         for f, tree in self.trees.items():
             test = is_test(f)
             names = mentions(self.all(tree), self.docs)
+            if self.type_comments(f):
+                names = sorted(names + self.type_comments(f), key=lambda x: x[0])
             selfs = [] if test else self_references(self.all(tree))
             (test_refs if test else refs).update(name for _, name in names)
             scoped.update(key for _, key in selfs)
             for name in self.exported[f] or ():
                 refs[name] += 1
-            cands += self.candidates(f, tree, names, selfs)
+            found = self.candidates(f, tree, names, selfs)
+            for c in found:
+                if c.cls is not None and c.cls.name in self.text_words and id(c.cls) not in own:
+                    own[id(c.cls)] = within(names, [x[0] for x in names], c.cls)[c.cls.name]
+            cands += found
+        # A class that only code codebroom reads as words refers to (a type stub of a compiled
+        # module, say) is made by that code, and handed to users: its methods are theirs to call
+        cands = [c for c in cands if c.cls is None or id(c.cls) not in own
+                 or refs[c.cls.name] > own[id(c.cls)]]
         total = Counter()  # `self.x` references, by name
         for (_, name), v in scoped.items():
             total[name] += v
@@ -925,7 +1075,8 @@ class Project:
                 if helpers and (owner is not tree or isinstance(n, ast.ClassDef) and (
                         n.bases or n.keywords or name.startswith("Test"))):
                     continue  # in tests, only plain helpers at the top of the file
-                if cls is not None and (name in PROTOCOL or not self.closed(cls, f)):
+                if cls is not None and (name in PROTOCOL or not self.closed(cls, f)
+                                        or name in self.copied(cls)):
                     continue  # called by a base class, or by whatever uses the object
                 if isinstance(n, ast.ClassDef) and (n.keywords or n.bases) and any(
                         isinstance(c, ast.Assign) for c in n.body):

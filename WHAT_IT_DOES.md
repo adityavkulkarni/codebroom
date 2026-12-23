@@ -109,9 +109,11 @@ them could change how the program behaves.
 
 1. **Read.** It parses every Python file into a syntax tree. `scan`,
    `clean` and `complexity` never import or run your code.
-2. **Collect mentions.** It records every name used in code, strings, config
-   files and templates. Docstrings describe code rather than use it, so they
-   don't count, unless they hold doctests.
+2. **Collect mentions.** It records every name used in code, strings, `# type:`
+   comments, config files and templates. Code it can't parse counts as words:
+   type stubs, Cython, notebooks' code cells, and Python files it can't read
+   (Python 2, say). Docstrings describe code rather than use it, so they don't
+   count, unless they hold doctests.
 3. **Compare.** A function whose name appears nowhere else is reported. Its own
    mentions are then ignored, and the check repeats to find dead chains.
    `self.reset()` inside a class that has its own `reset` method counts for
@@ -168,6 +170,17 @@ fits the times to O(1), O(log n), O(n), O(n log n), O(n^2), O(n^3) and O(2^n).
     that package may call them.
   - methods that are part of a protocol (`read`, `keys`, `__len__`), methods of
     `typing.Protocol` interfaces, and abstract methods.
+  - methods of a class that copies a standard interface without inheriting it:
+    a socket, an SSL context, or an import finder or loader. The standard
+    library calls them by name (`recv`, `find_module`...), so nothing in the
+    project has to.
+  - methods of a class that only a type stub or a config file names: the code
+    there makes the object and hands it on, so its methods are for others.
+  - an import with a comment saying why it's there, like
+    `import readline  # line editing for input()`. A comment that heads a group
+    of imports (`# Third-party`) doesn't count.
+  - local variables in a file that displays them, with `show_locals=True` or
+    `log_locals=True` (Rich) or `capture_locals=True` (the `traceback` module).
   - names in `__all__`, and names your code finds by a prefix while running,
     like `getattr(self, f"cmd_{verb}")`.
   - files a framework finds by name (Django's `admin.py`, pytest's

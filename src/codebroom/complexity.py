@@ -1245,9 +1245,10 @@ class Walk:
 
     # loops whose length isn't written down --------------------------------------
     def while_runs(self, w):
-        # in the order they appear: their sizes are added up below, and a set's order would
+        # their sizes are added up below in the order the names appear: a set's order would
         # change from run to run with Python's hash seed
-        names = list(dict.fromkeys(n.id for n in ast.walk(w.test) if isinstance(n, ast.Name)))
+        order = list(dict.fromkeys(n.id for n in ast.walk(w.test) if isinstance(n, ast.Name)))
+        names = set(order)
         mids = {t.id for n in _walk(w.body) if isinstance(n, ast.Assign) and _is_midpoint(n.value)
                 for t in n.targets if isinstance(t, ast.Name)}
         mids |= {k for k, v in self.env.items() if v.half}
@@ -1288,7 +1289,7 @@ class Walk:
                     how = "drain"
         if how == "drain":
             n = Cost()
-            for name in names:
+            for name in order:
                 n = n + self.size(ast.Name(name))
             roots = [self.size(x.iter) for x in _walk(w.body) if isinstance(x, ast.For)]
             if n.constant or len(self.grown) and any(nm in self.grown for nm in names):

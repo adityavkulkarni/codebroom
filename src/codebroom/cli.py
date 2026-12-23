@@ -28,7 +28,8 @@ def _project(args):
 
 def cmd_scan(args):
     config, sources, skipped = _project(args)
-    project = Project(sources, load_text(args.path, config), is_library(args.path, config), config)
+    project = Project(sources, load_text(args.path, config, skipped), is_library(args.path, config),
+                      config)
     found = project.scan()
     fmt = "json" if args.json else args.format
     if args.only:
@@ -105,8 +106,8 @@ def cmd_scan(args):
 def cmd_clean(args):
     if args.aggressive and args.apply and not args.test:
         sys.exit("--aggressive --apply also needs --test, so a bad removal can be undone.")
-    config, sources, _ = _project(args)
-    new, fixed = cleaning.plan(sources, load_text(args.path, config), args.aggressive,
+    config, sources, skipped = _project(args)
+    new, fixed = cleaning.plan(sources, load_text(args.path, config, skipped), args.aggressive,
                                is_library(args.path, config), config)
     if not new:
         print("Nothing to clean.")
@@ -246,7 +247,8 @@ def cmd_bench(args):
 def cmd_report(args):
     from . import report
     config, sources, skipped = _project(args)
-    project = Project(sources, load_text(args.path, config), is_library(args.path, config), config)
+    project = Project(sources, load_text(args.path, config, skipped), is_library(args.path, config),
+                      config)
     found = project.scan()
     unused_deps, _ = check_dependencies(args.path, project)
     html = report.render(Path(args.path).resolve().name, project, found, unused_deps)

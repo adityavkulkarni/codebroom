@@ -52,6 +52,12 @@
   re-exports from a private module, protocol methods (`read`, `keys`...),
   Django, pytest, IPython and asv conventions, modules loaded by name at run
   time, and `raise` followed by `yield` (a deliberate generator).
+- Fewer false positives of the kinds the benchmark on deleted code found:
+  methods of a class that copies a socket, an SSL context or an import finder or
+  loader; imports with a comment saying why they're there; variables in a file
+  that shows its locals (`show_locals=True`, `log_locals=True`); and names in
+  `# type:` comments, type stubs, Cython, notebooks and Python files that don't
+  parse.
 - Files in `examples/`, `docs/`, `scripts/` and similar folders are no longer
   treated as a library's public API.
 - `self.reset()` inside a class that defines `reset` counts only for that

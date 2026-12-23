@@ -448,3 +448,103 @@ def test_extensionless_files_name_code(tmp_path):
 def test_attrs_classes_are_checked_like_dataclasses():
     src = "import attrs\n@attrs.define\nclass Point:\n    x: int\n@attrs.frozen\nclass Used:\n    y: int\nUsed(1)\n"
     assert kinds(src) == {("unused class", "Point")}
+
+
+def test_a_class_copying_a_standard_interface_keeps_its_methods():
+    # the standard library calls these by name: socket file objects call recv(), PyPy's call
+    # _reuse() and _drop(), and the import system calls a finder's find_module()
+    sock = ("class WrappedSocket(object):\n"
+            "    def __init__(self, conn):\n        self.conn = conn\n"
+            "    def recv(self, bufsize, flags=0):\n        return self.conn.read(bufsize)\n"
+            "    def sendall(self, data):\n        self.conn.write(data)\n"
+            "    def _reuse(self):\n        self.refs = 1\n"
+            "    def _drop(self):\n        self.refs = 0\n"
+            "    def _helper(self):\n        return 1\n"
+            "def _wrap(conn):\n    return WrappedSocket(conn)\n_wrap(1)\n")
+    assert kinds(sock) == {("unused function", "_helper")}
+    finder = ("import sys\n"
+              "class _Importer(object):\n"
+              "    def find_module(self, fullname, path=None):\n        return self\n"
+              "    def load_module(self, fullname):\n        return sys.modules[fullname]\n"
+              "    def is_package(self, fullname):\n        return False\n"
+              "sys.meta_path.append(_Importer())\n"
+              "class _Finder:\n"
+              "    def find_spec(self, name, path, target=None):\n        return None\n"
+              "sys.meta_path.append(_Finder())\n")
+    assert not kinds(finder)
+    # one socket-like name isn't enough to copy the interface
+    one = "class Client:\n    def recv(self):\n        return 1\n    def run(self):\n        return 2\nClient().run()\n"
+    assert kinds(one) == {("unused function", "recv")}
+
+
+def test_an_import_with_a_comment_saying_why_is_kept():
+    for src in ("import os\n\n# Import the codec now: threads can't import it later.\n"
+                "import encodings.idna\n\nprint(os)\n",
+                "import readline  # line editing for input()\n",
+                "import os\n# registers the plugins\nimport plugins\nimport sys\nprint(os, sys)\n",
+                "from x import (\n    a,  # imported by b.py\n    c,\n)\nprint(c)\n"):
+        assert not kinds(src), src
+    reported = {
+        "import os  # type: ignore\n": "os",
+        "import os\n\n# Third-party\nimport requests\nimport yaml\nprint(os, yaml)\n": "requests",
+        "# Copyright 2026. MIT licence.\nimport os\n\nx = 1\n": "os",
+        "import sys\n\n# import json\nimport simplejson as json\n\nprint(sys)\n": "json",
+        "from x import (\n    a,  # imported by b.py\n    c,\n)\nprint(a)\n": "c",
+    }
+    for src, name in reported.items():
+        assert kinds(src) == {("unused import", name)}, src
+
+
+def test_variables_a_file_shows_with_show_locals_are_not_unused():
+    src = "def f(console):\n    movies = ['a', 'b']\n    console.log('hi', log_locals=True)\nf(None)\n"
+    assert not kinds(src)
+    demo = ("from rich.traceback import install\ninstall(show_locals=True)\n"
+            "def foo(a):\n    zed = {'x': 1}\n    return 1 / a\nfoo(0)\n")
+    assert not kinds(demo)
+    plain = src.replace("log_locals=True", "log_locals=False")
+    assert kinds(plain) == {("unused variable", "movies in f()")}
+
+
+def test_names_in_type_comments_are_used():
+    src = ("from typing import List\n"
+           "class _Item:\n    pass\n"
+           "def f():\n    xs = []  # type: List[_Item]\n    return xs\nf()\n")
+    assert not kinds(src)
+    assert kinds("import os  # type: ignore[import]\n") == {("unused import", "os")}
+
+
+def test_code_codebroom_does_not_parse_still_counts(tmp_path):
+    from codebroom.scan import load, load_text
+    (tmp_path / "a.pyi").write_text("def from_stub() -> int: ...\n")
+    (tmp_path / "b.pyx").write_text("cdef int from_cython = 1\n")
+    notebook = {"cells": [{"cell_type": "code", "source": ["from_notebook()\n"],
+                           "outputs": [{"text": "only_in_output"}]},
+                          {"cell_type": "markdown", "source": "from_markdown"}]}
+    (tmp_path / "c.ipynb").write_text(json.dumps(notebook))
+    (tmp_path / "d.py").write_text("print from_python2\n")
+    _, unparsed = load(tmp_path)
+    assert unparsed == ["d.py"]
+    words = load_text(tmp_path, None, unparsed)
+    assert {"from_stub", "from_cython", "from_notebook", "from_python2"} <= words
+    assert not {"only_in_output", "from_markdown"} & words
+    # through the command line too: helper() is only called from the Python 2 file
+    (tmp_path / "e.py").write_text("def helper():\n    return 1\n")
+    (tmp_path / "d.py").write_text("print helper()\n")
+    (tmp_path / "f.py").write_text("def other():\n    return 2\n")
+    out = subprocess.run([sys.executable, "-m", "codebroom", "scan", str(tmp_path), "--json"],
+                         capture_output=True, text=True, encoding="utf-8")
+    names = {f["name"] for f in json.loads(out.stdout)["findings"] if f["kind"] == "unused function"}
+    assert names == {"other"}
+
+
+def test_methods_of_a_class_only_a_stub_or_config_file_names_are_kept():
+    # a Rust extension makes Builder, as its stub says, and users call build() on it
+    src = "class Builder:\n    def build(self):\n        return 1\n"
+    files = {"pkg/__init__.py": "", "pkg/a.py": src}
+    seen = {(f.kind, f.name) for f in Project(files, {"Builder"}).scan() if f.file == "pkg/a.py"}
+    assert not seen - {("file never imported", "a")}, seen
+    assert kinds(src) == {("unused class", "Builder")}
+    # Python code makes one too, so a word in some file is no reason to keep its methods
+    files["pkg/a.py"] = src + "Builder()\n"
+    seen = {(f.kind, f.name) for f in Project(files, {"Builder"}).scan() if f.file == "pkg/a.py"}
+    assert ("unused function", "build") in seen
