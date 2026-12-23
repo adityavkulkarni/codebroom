@@ -107,6 +107,18 @@ def _slope(xs, ys):
     return s, math.sqrt(rest / max(k - 2, 1) / sxx)
 
 
+def _outliers(ns, ts):
+    """Sizes that took over 1.4x what their two neighbours suggest (a busy
+    machine or an allocator hiccup), when they are few and isolated."""
+    if len(ns) < 7:
+        return set()
+    lx, ly = [math.log(max(n, 0.5)) for n in ns], [math.log(t) for t in ts]
+    odd = {ns[i] for i in range(1, len(ns) - 1)
+           if ly[i] - ly[i - 1] - (ly[i + 1] - ly[i - 1]) * (lx[i] - lx[i - 1]) / (lx[i + 1] - lx[i - 1])
+           > math.log(1.4)}
+    return odd if len(odd) <= len(ns) // 5 else set()
+
+
 def _analyse(sizes, times):
     best_t = {}
     for n, t in zip(sizes, times):
@@ -115,6 +127,8 @@ def _analyse(sizes, times):
     ns = sorted(best_t)
     if len(ns) < 3:
         raise ValueError("need times for at least 3 different sizes")
+    ignored = _outliers(ns, [best_t[n] for n in ns])
+    ns = [n for n in ns if n not in ignored]
     ts = [best_t[n] for n in ns]
     top = max(ts)
     y = [t / top for t in ts]
@@ -127,7 +141,10 @@ def _analyse(sizes, times):
     lx = [math.log(max(n, 0.5)) for n in ns[-k:]]
     slope, se = _slope(lx, [math.log(t) for t in ts[-k:]])
     score = {}
-    for label, (err, curve) in models.items():
+    for label, (_, curve) in models.items():
+        # Judge in log space: a curve 3x too high is as wrong as one 3x too low.
+        err = math.sqrt(sum(min(abs(math.log(t / max(curve(n), 1e-300))), 4.6) ** 2
+                            for n, t in zip(ns, ts)) / len(ns))
         own, _ = _slope(lx, [math.log(max(curve(n), 1e-300)) for n in ns[-k:]])
         score[label] = err + 0.25 * max(0.0, abs(own - slope) - 0.1 - 2 * se)
     floor = min(score.values())
@@ -144,7 +161,7 @@ def _analyse(sizes, times):
     else:
         confidence = "medium"
     return {"ns": ns, "ts": ts, "best": best, "confidence": confidence, "curve": models[best][1],
-            "fit": [(x, round(max(0.0, 1 - score[x]), 3)) for x in ranked]}
+            "ignored": sorted(ignored), "fit": [(x, round(max(0.0, 1 - score[x]), 3)) for x in ranked]}
 
 
 def fit(sizes, times):
@@ -153,7 +170,8 @@ def fit(sizes, times):
     The score runs from 0 to 1 (1 minus the relative fit error, with a penalty
     when the curve's steepness at the larger sizes is wrong). The first entry is
     the simplest model that fits nearly as well as the best one, so scores are
-    not always in decreasing order.
+    not always in decreasing order. A few isolated sizes that took far longer
+    than their neighbours are left out.
     """
     return _analyse(sizes, times)["fit"]
 
@@ -162,7 +180,10 @@ def fit(sizes, times):
 
 def _ints(n):
     # Distinct, so code that stops at the first repeat still sees all n items.
-    return random.sample(range(10 * n + 10), n)
+    # A range over 12n makes sample() create each int as it picks it, so they sit
+    # in memory in list order at every n (a smaller one scatters them at some n,
+    # and the times jump with the cache misses).
+    return random.sample(range(16 * n + 32), n)
 
 
 def _strs(n):
@@ -382,19 +403,19 @@ def _time_size(func, make, n, state):
     clear = state["clear"]
     b0 = time.perf_counter()
     args, kwargs = make(n)
+    one = build = time.perf_counter() - b0
     check = not state["mutates"] and n <= 1 << 14
     if check:
         try:
             before = copy.deepcopy((args, kwargs))
         except Exception:
             state["mutates"], check = True, False
-    build = time.perf_counter() - b0
     was_on = gc.isenabled()
     gc.disable()
     try:
         if clear:
             clear()
-        t0 = time.perf_counter()
+        w0 = t0 = time.perf_counter()
         func(*args, **kwargs)
         first = spent = time.perf_counter() - t0
         best = first if first > 1e-4 else math.inf  # too short to trust on its own
@@ -404,10 +425,10 @@ def _time_size(func, make, n, state):
             except Exception:
                 state["mutates"] = True
         samples = 1
-        while first < SLOW and (spent < 0.04 or samples < 2):
+        while first < SLOW and (samples < 2 or spent < 0.04 and time.perf_counter() - w0 < 0.1):
             per = max(1, int(0.005 / max(min(best, first), 1e-7)))
             if state["mutates"]:  # it changes its input, so every call gets a fresh one
-                per = min(per, max(1, 2_000_000 // max(n, 1)))
+                per = min(per, max(1, int(0.003 / max(one, 1e-7))), max(1, 2_000_000 // max(n, 1)))
                 b0 = time.perf_counter()
                 batch = [make(n) for _ in range(per)]
                 build += time.perf_counter() - b0
@@ -464,7 +485,7 @@ def _sweep(func, make, budget, max_n, send):
     state = {"mutates": False, "clear": getattr(func, "cache_clear", None)}
     seen = {}
     step = max(1, cap // 12) if cap < 128 else 0  # 0: keep doubling
-    n = 1
+    n, jump = 1, None
     while True:
         if n > cap:
             return send(stop=f"it reached --max-n ({cap:,})" if max_n else
@@ -489,8 +510,19 @@ def _sweep(func, make, budget, max_n, send):
             if seen[n2][0] > 2e-6 and math.log(seen[n2][0] / t1) / math.log(n2 / n1) > 4.5:
                 # Far steeper than any polynomial: probably exponential. Fill in
                 # between the last two sizes with small steps instead of doubling.
-                step = max(1, (n2 - n1) // 8)
-                n = n1
+                step, jump, n = max(1, (n2 - n1) // 8), (n1, n2, t1), n1
+        elif jump and n == jump[0] + 2 * step < jump[1]:
+            n1, n2, t1 = jump
+            if math.log(seen[n][0] / t1) / math.log(seen[n2][0] / t1) < 0.12:
+                # A quarter of the way along, the time has barely moved: the jump was
+                # one slow size, not exponential growth. Go back to doubling.
+                step, jump, n = 0, None, n2
+        elif jump and n >= 1.5 * jump[1]:
+            n2 = jump[1]
+            if math.log(seen[n][0] / seen[n2][0]) / math.log(n / n2) < 4.5:
+                step, jump = 0, None  # growing like a polynomial after all
+            else:
+                jump = (n2, n, seen[n2][0])
         nxt = n + step if step else (n * 2 if seen[n][0] < 0.005 else max(n + 1, round(n * 1.41)))
         while nxt in seen:
             nxt += step or 1
@@ -687,14 +719,16 @@ def main(target, gen=None, budget=5.0, max_n=None, as_json=False):
         print(json.dumps({"target": target, "inputs": res["inputs"], "sizes": sizes, "times": times,
                           "fit": [list(x) for x in est["fit"]] if est else [],
                           "best": est and est["best"], "confidence": est and est["confidence"],
-                          "stopped": res["stopped"]}, indent=2))
+                          "ignored": est["ignored"] if est else [], "stopped": res["stopped"]}, indent=2))
         return 0 if est else 1
     hint = "" if gen else "; choose your own with --gen"
     print(f"\ninputs: {res['inputs']}  (results depend on these inputs{hint})\n")
     if sizes:
         print(f"  {'n':>11}  time per call")
+        ignored = set(est["ignored"]) if est else set()
         for n, t in sorted(zip(sizes, times)):
-            print(f"  {n:>11,}  {_human(t):>13}")
+            note = "  (much slower than its neighbours; left out of the fit)" if n in ignored else ""
+            print(f"  {n:>11,}  {_human(t):>13}{note}")
     if res["stopped"]:
         print(f"\nStopped because {res['stopped']}.")
     if not est:

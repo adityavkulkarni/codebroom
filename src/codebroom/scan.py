@@ -1,6 +1,8 @@
 """Static analysis of a project. Nothing is imported or executed."""
 import ast
+import collections.abc as abc
 import importlib.metadata as md
+import io
 import re
 import tomllib
 import warnings
@@ -31,7 +33,16 @@ NOT_SHIPPED = {"examples", "example", "docs", "doc", "scripts", "benchmarks", "b
 # names frameworks and tools call by convention
 CONVENTIONAL = {"main", "setup", "teardown", "setup_module", "teardown_module", "setup_function",
                 "teardown_function", "load_tests", "lambda_handler", "handler", "application",
-                "create_app", "app", "Command", "Meta"}
+                "create_app", "app", "Command", "Meta", "load_ipython_extension",
+                "unload_ipython_extension"}
+CONVENTIONAL_PREFIXES = ("test", "visit_", "pytest_", "time_", "mem_", "peakmem_", "track_",
+                         "_repr_", "_ipython_")
+# methods that other code calls because of what they're named: files, mappings, numbers...
+PROTOCOL = {name for t in (io.IOBase, io.RawIOBase, io.BufferedIOBase, io.TextIOBase, dict, list,
+                           set, str, bytes, int, float, object, abc.Mapping,
+                           abc.MutableMapping, abc.MutableSequence, abc.MutableSet, abc.Iterator,
+                           abc.Generator, abc.AsyncGenerator)
+            for name in dir(t)}
 # modules Django (and similar frameworks) find by name, without an import
 DISCOVERED = {"models", "admin", "apps", "urls", "views", "signals", "tasks", "forms",
               "serializers", "receivers", "handlers", "wsgi", "asgi", "manage", "settings",
@@ -111,6 +122,12 @@ def is_test(file):
     parts = file.split("/")
     return ("tests" in parts or "test" in parts or parts[-1].startswith("test_")
             or parts[-1].endswith("_test.py") or parts[-1] == "conftest.py")
+
+
+def is_discovered(file):
+    """Tests and benchmarks: tools find their code by name, not by import."""
+    parts = file.split("/")
+    return is_test(file) or bool({"benchmarks", "benchmark"} & set(parts[:-1]))
 
 
 def references(tree):
@@ -257,15 +274,33 @@ class Project:
             i += 1
         return True
 
-    def public(self, file, name):
-        """Could code outside this project use `name` from `file`?"""
-        if not self.library or name.startswith("_"):
+    def public(self, file, name, owner=None):
+        """Could code outside this project use `name` (a method of class `owner`) from `file`?"""
+        if not self.library or name.startswith("_") or owner and owner.startswith("_"):
             return False
         parts = Path(file).with_suffix("").parts
-        if any(p.startswith("_") and p != "__init__" for p in parts) or NOT_SHIPPED & set(parts):
+        if NOT_SHIPPED & set(parts):
             return False
+        key = owner or name
+        if any(p.startswith("_") and p != "__init__" for p in parts):
+            return key in self.public_reexports()  # private module, public through __init__
         exported = self.exported.get(file)
-        return exported is None or name in exported
+        return exported is None or key in exported
+
+    def public_reexports(self):
+        """Names that public modules import from elsewhere, or list in __all__."""
+        if not hasattr(self, "_public_reexports"):
+            out = set()
+            for f, tree in self.trees.items():
+                parts = Path(f).with_suffix("").parts
+                if any(p.startswith("_") and p != "__init__" for p in parts) or is_test(f):
+                    continue
+                out |= self.exported[f] or set()
+                for n in tree.body:
+                    if isinstance(n, ast.ImportFrom):
+                        out |= {a.asname or a.name for a in n.names}
+            self._public_reexports = out
+        return self._public_reexports
 
     # -- checks -----------------------------------------------------------
     def unused_imports(self, file):
@@ -349,7 +384,10 @@ class Project:
                 if isinstance(n, STOPS):
                     dead = block[i + 1:]
                     # a `yield` after `return` still turns the function into a generator
-                    risky = any(isinstance(c, (ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal))
+                    if any(isinstance(c, (ast.Yield, ast.YieldFrom)) for d in dead
+                           for c in ast.walk(d)):
+                        break  # `raise; yield` is a deliberate way to make a generator
+                    risky = any(isinstance(c, (ast.Global, ast.Nonlocal))
                                 for d in dead for c in ast.walk(d))
                     edit = None if risky else removal(block, dead, self.lines[file])
                     out.append(Finding("unreachable code", file, first_line(dead[0]),
@@ -388,6 +426,8 @@ class Project:
 
     def unused_variables(self, file):
         """Local variables that are set but never read."""
+        if is_discovered(file):
+            return []  # tests often keep a result only to show the call works
         tree, lines, out = self.trees[file], self.lines[file], []
         owner = {id(s): b for _, b in blocks(tree) for s in b}
         for fn in ast.walk(tree):
@@ -468,7 +508,7 @@ class Project:
             (test_refs if is_test(f) else refs).update(references(tree))
             for name in self.exported[f] or ():
                 refs[name] += 1
-            if is_test(f) or self.convention(f):
+            if is_discovered(f) or self.convention(f):
                 continue
             for parent, block in blocks(tree):
                 for n in block:
@@ -476,7 +516,7 @@ class Project:
                         targets = getattr(n, "targets", [getattr(n, "target", None)])
                         if len(targets) == 1 and isinstance(targets[0], ast.Name) and \
                                 CONSTANT.match(targets[0].id) and n.value is not None:
-                            cands.append((f, block, n, references(n), targets[0].id))
+                            cands.append((f, block, n, references(n), targets[0].id, None))
                         continue
                     if not isinstance(n, DEFS) or isinstance(parent, FUNC):
                         continue
@@ -485,12 +525,15 @@ class Project:
                         continue
                     if isinstance(parent, ast.ClassDef) and (parent.bases or parent.keywords):
                         continue  # may override or be called by a base class
-                    if n.name in CONVENTIONAL or n.name.startswith(("test", "visit_", "pytest_")):
+                    if n.name in CONVENTIONAL or n.name.startswith(CONVENTIONAL_PREFIXES):
                         continue
+                    if isinstance(parent, ast.ClassDef) and n.name in PROTOCOL:
+                        continue  # file-like, dict-like...: called by whoever uses the object
                     if isinstance(n, ast.ClassDef) and (n.keywords or n.bases) and any(
                             isinstance(c, ast.Assign) for c in n.body):
                         continue  # often registered by a framework
-                    cands.append((f, block, n, references(n), n.name))
+                    owner = parent.name if isinstance(parent, ast.ClassDef) else None
+                    cands.append((f, block, n, references(n), n.name, owner))
         out = []
         spans = defaultdict(list)
         while True:
@@ -504,11 +547,11 @@ class Project:
             for c in dead:
                 refs.subtract(c[3])
                 cands.remove(c)
-            for f, block, n, _, name in dead:
+            for f, block, n, _, name, owner in dead:
                 kind = ("class" if isinstance(n, ast.ClassDef) else "function"
                         if isinstance(n, DEFS) else "constant")
                 note = " (only tests use it)" if test_refs[name] else ""
-                public = self.public(f, name)
+                public = self.public(f, name, owner)
                 label = PUBLIC if public else f"unused {kind}"
                 edit = None if note or public else removal(block, [n], self.lines[f])
                 if kind == "constant" and not pure(n.value):
@@ -552,9 +595,16 @@ class Project:
                     mentioned |= set(n.module.split("."))
                 elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 200:
                     mentioned |= set(WORD.findall(n.value))
+        # modules found by name at run time: startswith("cmd_"), f"plugins.cmd_{name}"
+        prefixes = {w for tree in self.trees.values() for n in ast.walk(tree)
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                    and n.value.endswith("_") for w in WORD.findall(n.value[-40:])[-1:]
+                    if len(w) >= 3 and w.strip("_")}
         out = []
         for f, src in self.sources.items():
             stem = Path(f).stem
+            if not stem.isidentifier() or any(stem.startswith(p) for p in prefixes):
+                continue  # only importlib can load it, so it's loaded by name
             package = str(Path(f).parent.as_posix()) + "/__init__.py"
             parts = f.split("/")
             if (stem.startswith("__") or stem in mentioned or is_test(f) or "__main__" in src

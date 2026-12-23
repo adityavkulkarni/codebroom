@@ -6,6 +6,7 @@ theorem). These are estimates: a container is assumed to be a list unless the
 code says otherwise, and calls into other packages count as O(1).
 """
 import ast
+import io
 import math
 import re
 from collections import defaultdict
@@ -39,11 +40,11 @@ CONSTRUCTOR_KINDS = {
 ALLOCATORS = {"list", "tuple", "set", "frozenset", "dict", "Counter", "deque", "bytearray",
               "OrderedDict", "sorted"}
 # methods every container has, too common to guess which project class is meant
-COMMON_METHODS = {
-    "append", "add", "get", "pop", "update", "remove", "insert", "extend", "keys", "values",
-    "items", "copy", "clear", "count", "index", "sort", "join", "split", "strip", "format",
-    "read", "write", "close", "run", "send", "open", "start", "stop", "put", "set", "next",
-}
+COMMON_METHODS = {name for t in (list, dict, set, str, bytes, int, object, io.IOBase,
+                                  io.BufferedIOBase, io.TextIOBase) for name in dir(t)} | {
+    "run", "send", "open", "start", "stop", "put", "set", "next", "visit", "accept", "process",
+    "handle", "execute", "call", "apply", "emit", "parse", "load", "dump", "save", "reset",
+    "wait", "connect", "acquire", "release", "render", "build", "validate", "compile", "get"}
 
 
 # -- cost algebra -------------------------------------------------------------
@@ -204,8 +205,10 @@ def _show_term(t, names):
 
 def show(cost, names=None):
     names = names or {}
-    terms = sorted(cost.terms, key=_weight, reverse=True)[:3]
-    return "O(" + " + ".join(_show_term(t, names) for t in terms) + ")"
+    terms = sorted(cost.terms, key=lambda t: (tuple(-x for x in _weight(t)),
+                                              sorted(_order(names.get(f[0], f[0])) for f in t)))
+    text = " + ".join(_show_term(t, names) for t in terms[:2])
+    return f"O({text}{' + ...' if len(terms) > 2 else ''})"
 
 
 # -- small AST helpers ----------------------------------------------------------
@@ -877,6 +880,9 @@ class Walk:
         recv = e.func.value if isinstance(e.func, ast.Attribute) else None
         if f == "range" and args:
             return self.size(args[1] if len(args) > 1 else args[0])
+        if f in ("bin", "hex", "oct") and args or f in ("str", "repr", "format") and args and \
+                self.kind(args[0]) == "int":
+            return self.size(args[0]).log()  # a number has as many digits as its log
         if f in ("len", "sorted", "list", "set", "tuple", "frozenset", "reversed", "enumerate",
                  "iter", "dict", "Counter", "deque", "abs", "int", "float", "zip", "str",
                  "bytearray", "OrderedDict") and args:
@@ -929,8 +935,14 @@ class Walk:
             if base and base[0] == "same":
                 if isinstance(e.op, (ast.FloorDiv, ast.Div, ast.RShift)):
                     return ("div", base[1])
-                if isinstance(e.op, (ast.Sub, ast.Add)):
+                right = self.var(e.right.id) if isinstance(e.right, ast.Name) else None
+                if isinstance(e.op, ast.Sub) and (right and right.half or isinstance(
+                        e.right, ast.BinOp) and isinstance(e.right.op, (ast.FloorDiv,
+                                                                         ast.RShift))):
+                    return ("div", base[1])  # w - w // 2
+                if isinstance(e.op, (ast.Sub, ast.Add)) and isinstance(e.right, ast.Constant):
                     return ("sub", base[1])
+                return None  # n - k for some k we can't size: can't tell how much it shrinks
             return base and (base[0] if base[0] != "same" else "sub", base[1])
         if isinstance(e, ast.BinOp):  # xs[:i] + xs[i + 1:]
             return self.cut(e.left) or self.cut(e.right)
@@ -1040,6 +1052,8 @@ class Walk:
 
     def call(self, c):
         target, guessed = self.an.resolve(self.fn, c)
+        if guessed and target is not None and (target is self.fn or target.cls == self.fn.cls):
+            target = None  # obj.method() on some other object: not a call we can pin down
         if target is self.fn:
             self.rec.append((c, bool(self.loops)))
             return _three()
@@ -1207,12 +1221,19 @@ class Walk:
             elif isinstance(n, ast.Assign) and any(_name(t) in names for t in n.targets
                                                    if isinstance(t, ast.Name)):
                 v = n.value
+                target = next(t.id for t in n.targets if isinstance(t, ast.Name) and
+                              t.id in names)
                 used = {x.id for x in ast.walk(v) if isinstance(x, ast.Name)}
                 if used & mids or isinstance(v, ast.BinOp) and isinstance(
-                        v.op, (ast.FloorDiv, ast.RShift, ast.Div)):
+                        v.op, (ast.FloorDiv, ast.RShift, ast.Div)) and _name(v.left) == target \
+                        and isinstance(v.right, ast.Constant):
                     how = "log"
-                elif how is None and (isinstance(v, (ast.BinOp, ast.Attribute, ast.Subscript))
-                                      or isinstance(v, ast.Call)):
+                elif how is None and (
+                        # i = i + 1, node = node.next, x = parent[x], rest = rest[1:]
+                        isinstance(v, ast.BinOp) and isinstance(v.op, (ast.Add, ast.Sub)) and
+                        target in (_name(v.left), _name(v.right)) and
+                        isinstance(v.right if _name(v.left) == target else v.left, ast.Constant)
+                        or isinstance(v, (ast.Attribute, ast.Subscript)) and target in used):
                     how = "step"
                     if isinstance(v, ast.Subscript) and isinstance(v.slice, ast.Slice) and \
                             _name(v.value) in names:
@@ -1252,6 +1273,12 @@ class Walk:
                 base = base + v.size
         if how is None or base.constant:
             return self.unknown(w)
+        stepped = {_name(n.target) for n in _walk(w.body) if isinstance(n, ast.AugAssign)}
+        if how == "step" and any(
+                isinstance(c, ast.BinOp) and isinstance(c.op, (ast.LShift, ast.RShift, ast.Pow))
+                and {x.id for x in ast.walk(c.right) if isinstance(x, ast.Name)} & stepped
+                for c in ast.walk(w.test)):
+            how = "log"  # while (y << i) >= m: i += 1
         if sqrt:
             return base.power(Fraction(1, 2)).because(w.lineno, "while loop runs to sqrt(n)")
         if how == "log":
@@ -1306,7 +1333,8 @@ class Walk:
             # go(i + 1) inside `for i in ...`: the loop variable becomes the next start
             top = arg.left if isinstance(arg, ast.BinOp) else arg
             loopvar = top.id if isinstance(top, ast.Name) and top.id in self.loopvars \
-                and top.id not in self.fn.params else None
+                and top.id not in self.fn.params and getattr(self.env.get(top.id), "kind",
+                                                             None) == "int" else None
             if loopvar:
                 uses_loopvar = True
                 cut = ("sub", p)
@@ -1385,27 +1413,21 @@ class Walk:
             states = states or size
             t = (states * time).because(line, f"each distinct input is solved once ({memo})")
             return t, space + states
+        if kind == "other" and in_loop:
+            kind = "struct"  # for child in children(node): walk(child)
+            self.assume(f"can't tell how {fn.name}'s input shrinks; taken to visit each "
+                        "item once")
+        elif kind == "other" and a > 1:
+            kind = "part"
+        elif kind == "other":
+            self.assume(f"can't tell how {fn.name}'s input shrinks; taken to shrink by one")
         if kind == "struct":
             fn.recursion = "visits each part of the structure once"
             return (size * time).because(line, "recursion visits each node once"), space + size
-        if kind in ("div", "part"):
-            b, sym = 2, (size.symbols() or [None])[0]
-            d = time.degree(sym)[0] if sym else 0
-            c = math.log(a, b) if a > 1 else 0.0
-            depth = size.log()
-            if abs(c - float(d)) < 1e-9:
-                t = time * depth
-            elif c > d:
-                t = size.power(Fraction(c).limit_denominator(100))
-            else:
-                t = time
-            word = {1: "once", 2: "twice"}.get(a, f"{a} times")
-            fn.recursion = f"calls itself {word} on a part of the input"
-            t = t.because(line, f"calls itself {word}, each time on about half of the input")
-            if kind == "part":
-                self.assume(f"{name} splits its input into parts of similar size "
-                            "(average case; uneven splits make it O(n^2))")
-            return t, space + depth
+        if kind == "div":
+            return self.divide(a, time, space, size, line, kind, name)
+        if kind == "part":
+            return self.divide(a, time, space, size, line, kind, name)
         if in_loop:
             _, _, loopvar = next((s for s in shapes if s[0] == kind), shapes[0])
             grow = 1 if loopvar else 2
@@ -1428,6 +1450,27 @@ class Walk:
                                   f"results (@functools.cache) makes it "
                                   f"{show(size * time, {s: 'n' for s in size.symbols()})}.")
         return t, space + size
+
+    def divide(self, a, time, space, size, line, kind, name):
+        """Master theorem for T(n) = a T(n/2) + f(n)."""
+        fn = self.fn
+        b, sym = 2, (size.symbols() or [None])[0]
+        d = time.degree(sym)[0] if sym else 0
+        c = math.log(a, b) if a > 1 else 0.0
+        depth = size.log()
+        if abs(c - float(d)) < 1e-9:
+            t = time * depth
+        elif c > d:
+            t = size.power(Fraction(c).limit_denominator(100))
+        else:
+            t = time
+        word = {1: "once", 2: "twice"}.get(a, f"{a} times")
+        fn.recursion = f"calls itself {word} on a part of the input"
+        t = t.because(line, f"calls itself {word}, each time on about half of the input")
+        if kind == "part":
+            self.assume(f"{name} splits its input into parts of similar size "
+                        "(average case; uneven splits make it O(n^2))")
+        return t, space + depth
 
 
 # -- results ---------------------------------------------------------------------

@@ -175,7 +175,9 @@ def cmd_complexity(args):
                           for r in results], indent=2))
         return 1 if args.check and over else 0
     linear = rank_of("O(n)")
-    shown = results if args.all or args.function else [r for r in results if r.rank > linear]
+    guesses = [r for r in results if r.rank > linear and r.confidence == "low"]
+    shown = results if args.all or args.function else [
+        r for r in results if r.rank > linear and r.confidence != "low"]
     if not shown:
         shown = results[:10]
     tw = max(len(r.time) + (r.confidence != "high") for r in shown) + 2
@@ -198,8 +200,10 @@ def cmd_complexity(args):
             for line, _, message in r.notes:
                 print(f"  {'':<{tw + sw + 5}}line {line}: {message}")
     rest = len(results) - len(shown)
-    if rest:
-        print(f"\n  ... and {rest} more at O(n) or less (use --all)")
+    if rest and not (args.all or args.function):
+        unsure = (f"{rest - len(guesses)} at O(n) or less, {len(guesses)} too unsure to rank"
+                  if guesses else "at O(n) or less")
+        print(f"\n  ... and {rest} more, {unsure} (use --all)")
     notes = [(r, n) for r in results for n in r.notes]
     if notes and not (args.function or args.why):
         print("\nslow spots, with a faster way to write them")
