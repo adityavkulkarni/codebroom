@@ -18,6 +18,11 @@ SKIP_DIRS = {".git", ".venv", "venv", "env", "node_modules", "__pycache__", "bui
              ".pytest_cache", ".hg", ".svn"}
 TEXT_TYPES = {".toml", ".cfg", ".ini", ".yaml", ".yml", ".html", ".jinja", ".jinja2", ".j2",
               ".json", ".env", ".conf"}
+# files without an extension that name code: `web: gunicorn app:app`, FLASK_APP=app:create
+TEXT_NAMES = {"Procfile", "Dockerfile", "Containerfile", "Makefile", "justfile", "Jenkinsfile",
+              ".flaskenv", ".env"}
+# calls that load a module or class as configuration, reading its UPPERCASE names
+CONFIG_LOADERS = {"from_object", "config_from_object", "from_pyfile"}
 FUNC = (ast.FunctionDef, ast.AsyncFunctionDef)
 DEFS = (*FUNC, ast.ClassDef)
 SCOPES = (*DEFS, ast.Lambda)
@@ -25,7 +30,8 @@ PLAIN = {"staticmethod", "classmethod", "property"}
 # decorators that wrap a function without registering it anywhere
 WRAPPERS = PLAIN | {"dataclass", "cache", "lru_cache", "cached_property", "wraps",
                     "total_ordering", "contextmanager", "asynccontextmanager", "final",
-                    "override", "unique", "setter", "getter", "deleter", "runtime_checkable"}
+                    "override", "unique", "setter", "getter", "deleter", "runtime_checkable",
+                    "define", "frozen", "mutable"}  # the last three are attrs' class decorators
 WORD = re.compile(r"[A-Za-z_]\w*")
 CONSTANT = re.compile(r"_*[A-Z][A-Z0-9_]*[A-Z0-9]\Z")
 PUBLIC = "public, unused inside this project"
@@ -103,7 +109,8 @@ def load_text(root, config=None):
     root = Path(root)
     for path in root.rglob("*"):
         rel = path.relative_to(root)
-        if path.suffix in TEXT_TYPES and not _skipped(rel, config) and path.is_file():
+        if (path.suffix in TEXT_TYPES or path.name in TEXT_NAMES) and not _skipped(
+                rel, config) and path.is_file():
             if path.stat().st_size < 1_000_000:
                 words |= set(WORD.findall(path.read_text("utf-8", "ignore")))
     return words
@@ -902,7 +909,7 @@ class Project:
                     targets = getattr(n, "targets", [getattr(n, "target", None)])
                     if parent is tree and not helpers and len(targets) == 1 and isinstance(
                             targets[0], ast.Name) and CONSTANT.match(targets[0].id) and \
-                            n.value is not None:
+                            n.value is not None and f not in self.config_files():
                         out.append(Candidate(f, block, n, targets[0].id,
                                              references(n, None, self.docs)))
                     continue
@@ -947,10 +954,50 @@ class Project:
                        False, edit, name)
 
     def convention(self, file):
-        """Files a framework reads by itself, like Django's settings and migrations."""
+        """Files a framework or tool reads by itself: Django's settings and migrations,
+        Alembic's versions, config files loaded by path like gunicorn.conf.py."""
         parts = file[:-3].split("/")
-        return "migrations" in parts or self.django and (
-            parts[-1] == "settings" or parts[-1].startswith("settings"))
+        if "migrations" in parts or self.django and (
+                parts[-1] == "settings" or parts[-1].startswith("settings")):
+            return True
+        if "versions" in parts[:-1] and "/".join(
+                parts[:parts.index("versions")] + ["env.py"]) in self.sources:
+            return True  # Alembic: alembic/versions/*.py next to alembic/env.py
+        # gunicorn.conf.py can't be imported by name: a tool loads it by path and reads it
+        return "." in parts[-1] or parts[-1].startswith("gunicorn")
+
+    def autodiscovers(self):
+        """Does the project call Celery's app.autodiscover_tasks(), which imports every
+        tasks.py by name?"""
+        if not hasattr(self, "_autodiscovers"):
+            self._autodiscovers = any(
+                isinstance(n, ast.Attribute) and n.attr == "autodiscover_tasks"
+                for tree in self.trees.values() for n in self.all(tree))
+        return self._autodiscovers
+
+    def config_files(self):
+        """Files loaded as configuration, so their UPPERCASE names are read by name:
+        app.config.from_object("config.Prod"), app.config_from_object("celeryconfig")."""
+        if not hasattr(self, "_config_files"):
+            stems, files = {"celeryconfig"}, set()
+            for f, tree in self.trees.items():
+                for n in self.all(tree):
+                    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and
+                            n.func.attr in CONFIG_LOADERS and n.args):
+                        continue
+                    arg = n.args[0]
+                    if isinstance(arg, ast.Name) and arg.id == "__name__":
+                        files.add(f)  # from_object(__name__): this module's own names
+                    elif isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        path = arg.value.replace("\\", "/").rsplit("/", 1)[-1]
+                        path = path.removesuffix(".py").split(".")
+                        if len(path) > 1 and path[-1][:1].isupper():
+                            path.pop()  # "config.Production": the class is in config.py
+                        stems.add(path[-1])
+                    elif isinstance(arg, (ast.Name, ast.Attribute)):
+                        stems.add(arg.id if isinstance(arg, ast.Name) else arg.attr)
+            self._config_files = files | {f for f in self.sources if Path(f).stem in stems}
+        return self._config_files
 
     def duplicates(self):
         seen, out = defaultdict(list), []
@@ -995,6 +1042,8 @@ class Project:
                 continue  # loose scripts are meant to be run directly
             if self.django and (stem in DISCOVERED or {"migrations", "management",
                                                        "templatetags"} & set(parts)):
+                continue
+            if stem == "tasks" and self.autodiscovers() or self.convention(f):
                 continue
             out.append(Finding("file never imported", f, 1, len(self.lines[f]), stem, name=stem))
         return out

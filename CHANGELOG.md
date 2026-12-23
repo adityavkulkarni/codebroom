@@ -23,6 +23,12 @@
   test files that no test calls, unused `*args` / `**kwargs`, and method
   arguments when no other class defines the method.
 - Code after a `while True:` loop with no `break` is reported as unreachable.
+- Framework rules: UPPERCASE settings in modules loaded with Flask's
+  `from_object` / `from_pyfile` or Celery's `config_from_object` are kept;
+  Alembic migrations, `gunicorn.conf.py` hooks and Celery's autodiscovered
+  `tasks.py` aren't reported; names in `Procfile`, `Dockerfile`, `Makefile`,
+  `.flaskenv` and `.env` count as uses; attrs' `@define` classes are checked
+  like dataclasses.
 - Configuration in `[tool.codebroom]` or `.codebroom.toml`: `exclude`,
   `ignore-names`, `disable`, `library`, `fail-on`, `max-complexity`, `baseline`.
 - `# codebroom: ignore` comments.

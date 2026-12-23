@@ -370,3 +370,41 @@ def test_a_package_scanned_on_its_own_is_a_library(tmp_path):
     from codebroom.scan import is_library
     (tmp_path / "__init__.py").write_text("")
     assert is_library(tmp_path)
+
+
+# -- framework rules ----------------------------------------------------------------------
+
+def test_config_modules_loaded_by_name_keep_their_constants():
+    files = {"app/__init__.py": "", "app/config.py": "DEBUG = False\nSECRET_KEY = 'x'\n",
+             "app/celeryconfig.py": "BROKER_URL = 'redis://'\n",
+             "app/web.py": "from flask import Flask\napp = Flask(__name__)\n"
+                           "app.config.from_object('app.config.Production')\n"
+                           "TIMEOUT = 5\napp.config.from_object(__name__)\n",
+             "app/other.py": "UNUSED = 1\n"}
+    got = {(f.kind, f.name) for f in Project(files).scan() if f.kind == "unused constant"}
+    assert got == {("unused constant", "UNUSED")}
+
+
+def test_files_tools_load_by_path_or_by_name():
+    files = {"gunicorn.conf.py": "def post_fork(server, worker):\n    pass\nWORKERS = 4\n",
+             "alembic/env.py": "def run_migrations_online():\n    pass\nrun_migrations_online()\n",
+             "alembic/versions/1a2b_add_users.py": "def upgrade():\n    pass\n"
+                                                  "def downgrade():\n    pass\n",
+             "proj/__init__.py": "from .celery import app as celery_app\n__all__ = ['celery_app']\n",
+             "proj/celery.py": "app = Celery('proj')\napp.autodiscover_tasks()\n",
+             "proj/orders/__init__.py": "", "proj/orders/tasks.py": "@app.task\ndef ship():\n    pass\n"}
+    got = {(f.kind, f.file) for f in Project(files).scan()}
+    assert not {k for k in got if k[0] in ("unused function", "unused constant",
+                                           "file never imported")}, got
+
+
+def test_extensionless_files_name_code(tmp_path):
+    from codebroom.scan import load_text
+    (tmp_path / "Procfile").write_text("web: gunicorn shop.wsgi:serve_app\n")
+    (tmp_path / ".flaskenv").write_text("FLASK_APP=shop:make_app\n")
+    assert {"serve_app", "make_app"} <= load_text(tmp_path)
+
+
+def test_attrs_classes_are_checked_like_dataclasses():
+    src = "import attrs\n@attrs.define\nclass Point:\n    x: int\n@attrs.frozen\nclass Used:\n    y: int\nUsed(1)\n"
+    assert kinds(src) == {("unused class", "Point")}

@@ -22,8 +22,10 @@ run, except by `bench`, `run` and `clean --test`.
 
 ## Install
 
+Until 0.2.0 is on PyPI, install it from GitHub:
+
 ```
-pip install codebroom
+pip install git+https://github.com/adityavkulkarni/codebroom
 ```
 
 From a checkout (Windows PowerShell shown; use `.venv/bin/` elsewhere):
