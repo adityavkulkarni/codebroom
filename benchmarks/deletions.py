@@ -20,6 +20,7 @@ import argparse
 import ast
 import io
 import json
+import random
 import re
 import subprocess
 import sys
@@ -213,7 +214,7 @@ def defined_again(name, kind, lines):
     return any(re.search(pattern, line) for line in lines)
 
 
-def mine_commit(repo, package, sha, parent, subject, date):
+def mine_commit(repo, package, sha, parent):
     deleted, added, renamed = diff(repo, parent, sha)
     py = [p for p in git(repo, "ls-tree", "-r", "--name-only", parent).decode().splitlines()
           if p.endswith(".py")]
@@ -330,7 +331,7 @@ def mine(repos, out):
             if not parents or subject.lower().startswith("revert"):
                 skipped.append(dict(commit=sha, subject=subject, reason="a revert"))
                 continue
-            items, reason = mine_commit(repo, package, sha, parents.split()[0], subject, date)
+            items, reason = mine_commit(repo, package, sha, parents.split()[0])
             if reason:
                 skipped.append(dict(commit=sha, subject=subject, reason=reason))
             elif items:
@@ -353,7 +354,7 @@ class Run:
     parent: str
     seconds: float = 0.0
     error: str = ""
-    findings: list = field(default_factory=list)  # [file, line, family, name]
+    findings: list = field(default_factory=list)  # [file, line, family, name, what it said]
 
 
 def checkout(repo, rev, into):
@@ -382,17 +383,27 @@ def run_one(tool, repo, parent, timeout):
         r.seconds = time.perf_counter() - start
         try:
             raw = list(tool.parse(p.stdout))
+        except compare.Incomplete as e:
+            r.error = str(e)
+            return r
         except (ValueError, KeyError) as e:
             tail = (p.stderr or p.stdout).strip().splitlines()[-1:] or [repr(e)]
             r.error = f"failed (exit {p.returncode}): {tail[0]}"
             return r
-        for path, line, kind, _label, name in raw:
+        for path, line, kind, label, name in raw:
             path = Path(path)
             if path.is_absolute() and path.resolve().is_relative_to(wd):
                 path = path.resolve().relative_to(wd)
-            words = NAME.findall(name or "")
-            r.findings.append([path.as_posix(), int(line), compare.FAMILY.get(kind, kind),
-                               words[-1] if words else None])
+            names = [name or ""]
+            if tool.name == "codebroom" and kind == "import":
+                # one finding per import statement, naming every unused alias: "a, b as c"
+                names = label.split(": ", 1)[-1].split(", ")
+            for each in names:
+                if kind == "import":  # the name bound: `x` for "a as x", `a` for "a.b"
+                    each = each.split(" as ")[-1] if " as " in each else each.split(".")[0]
+                words = NAME.findall(each)
+                r.findings.append([path.as_posix(), int(line), compare.FAMILY.get(kind, kind),
+                                   words[-1] if words else None, label])
     return r
 
 
@@ -405,7 +416,7 @@ def found_by(item, findings):
                for f in findings)
 
 
-def run(repos, labels_path, out, names, workers, timeout, cache):
+def run(repos, labels_path, out, names, workers, timeout, cache, verdicts=None):
     labels = json.loads(Path(labels_path).read_text("utf-8"))
     by_name = {Path(r).name: r for r in repos}
     tools = [t for t in compare.tools() if not names or t.name in names]
@@ -429,13 +440,19 @@ def run(repos, labels_path, out, names, workers, timeout, cache):
             done[key] = r
             if cache:
                 Path(cache).write_text(json.dumps(done), "utf-8")
+    # the report covers every tool with results for all the commits, not only the ones just run
+    parents = [(repo, c["parent"]) for repo, data in labels["repos"].items()
+               for c in data["commits"] if any(not i["excluded"] for i in c["items"])]
+    tools = [t for t in compare.tools()
+             if all(f"{t.name}|{repo}|{parent}" in done for repo, parent in parents)]
     versions = {t.name: compare.version_of(t, compare.executable(t.exe)) for t in tools
                 if compare.executable(t.exe)}
-    Path(out).write_text(report(labels, tools, done, versions), "utf-8")
+    alarms = judged(labels, done, verdicts) if verdicts else None
+    Path(out).write_text(report(labels, tools, done, versions, alarms), "utf-8")
     print(f"wrote {out}", file=sys.stderr)
 
 
-def report(labels, tools, done, versions):
+def report(labels, tools, done, versions, alarms=None):
     rows = [(repo, c, i) for repo, data in labels["repos"].items() for c in data["commits"]
             for i in c["items"] if not i["excluded"]]
     hits = {}
@@ -443,16 +460,20 @@ def report(labels, tools, done, versions):
         for repo, c, i in rows:
             r = done.get(f"{t.name}|{repo}|{c['parent']}")
             hits[t.name, id(i)] = bool(r and not r["error"] and found_by(i, r["findings"]))
-    return render(labels, tools, done, versions, rows, hits)
+    return render(labels, tools, done, versions, rows, hits, alarms)
 
 
-def render(labels, tools, done, versions, rows, hits):
+def render(labels, tools, done, versions, rows, hits, alarms=None):
     n = len(rows)
     runs = {t.name: [r for k, r in done.items() if k.startswith(t.name + "|")] for t in tools}
+    def reports(name):
+        return {k.split("|", 1)[1]: sorted({tuple(f[:4]) for f in r["findings"]})
+                for k, r in done.items() if k.startswith(name + "|")}
+
     shown = []
-    for t in tools:  # a variant gets its own row only if it finds something different
+    for t in tools:  # a variant gets its own rows unless it reports exactly what its base does
         base = next((b for b in shown if b.name == t.base), None)
-        if base is None or any(hits[t.name, id(i)] != hits[base.name, id(i)] for *_, i in rows):
+        if base is None or reports(t.name) != reports(base.name):
             shown.append(t)
     out = ["# Dead code that maintainers deleted", "",
            "*Written by `benchmarks/deletions.py`; rerun it to reproduce.*", "",
@@ -487,11 +508,19 @@ def render(labels, tools, done, versions, rows, hits):
             "anywhere in its path, and for imports, only those in an `__init__.py`. Tools that "
             "know a project is a library stay quiet about these on purpose, because deleting "
             "public code can break other people's programs.", ""]
-    hidden = [t.name for t in tools if t not in shown]
+    named = {t.name for t in shown}
+    hidden = [t.name for t in tools if t.name not in named]
     if hidden:
-        out += [f"{', '.join(f'`{h}`' for h in hidden)} found exactly what the tool without "
-                "the option found, so it has no row of its own.", ""]
-    out += method(labels, rows, tools)
+        out += [f"{' and '.join(f'`{h}`' for h in hidden)} reported exactly what the tool "
+                "without the option reported, so "
+                + ("it has no row of its own." if len(hidden) == 1 else
+                   "they have no rows of their own."), ""]
+    out += method(labels, rows, tools, alarms)
+    if alarms:
+        out += false_alarms(alarms, shown)
+    notes = HERE / "deletions" / "notes.md"  # written by hand, from the tables above
+    if notes.is_file():
+        out += [notes.read_text("utf-8").strip(), ""]
     out += ["## Every deleted item", "",
             "| Repository | Commit | Where | What | " + " | ".join(t.name for t in shown) + " |",
             "|---|---|---|---|" + "---|" * len(shown)]
@@ -499,14 +528,56 @@ def render(labels, tools, done, versions, rows, hits):
         url = f"https://github.com/{URLS.get(repo, repo)}/commit/{c['commit']}"
         notes = [w for w, on in (("public", i["public"]), ("chain", i["chain"]),
                                  ("used by tests", i["tests_used_it"])) if on]
-        what = f"{i['kind']} `{i['key']}`" + (f" ({', '.join(notes)})" if notes else "")
+        what = f"{i['kind']} `{i['key'].replace('import:', '')}`" + (
+            f" ({', '.join(notes)})" if notes else "")
         marks = " | ".join("✓" if hits[t.name, id(i)] else "·" for t in shown)
         out.append(f"| {repo} | [{c['commit'][:9]}]({url}) {c['date']} | "
                    f"`{i['file']}:{i['line']}` | {what} | {marks} |")
     return "\n".join(out) + "\n"
 
 
-def method(labels, rows, tools):
+def false_alarms(alarms, shown):
+    public_first = alarms.pop("public in codebroom's first draw", None)
+    again = alarms.pop("redrawn", {})
+    per = max(sum(c.values()) for c in alarms.values())
+    out = ["## False alarms, from a sample", "",
+           f"Finding deleted code is half the job; the other half is not crying wolf. From the "
+           f"newest labelled commit in each repository, up to {per} of each tool's other "
+           "reports were drawn at random (seed 2026). They went into one shuffled list without "
+           "tool names, and codebroom's maintainer judged each by reading the code and searching "
+           "the whole repository for the name, without knowing which tool had made it. "
+           "`deletions/verdicts.json` has every verdict with its reason.", ""]
+    for tool, why in again.items():
+        out += [f"The draw for {tool} was redone {why}. Its new reports were shuffled among two "
+                "reports nobody had judged yet from each other tool, and judged the same way.", ""]
+    out += ["| Tool | Dead code | Used (a false alarm) | Public API nothing here uses | Can't tell |",
+           "|---|---|---|---|---|"]
+    for t in shown:
+        c = alarms.get(t.name)
+        if c is None:
+            continue
+        n = sum(c.values())
+        out.append(f"| {t.name} | {c['dead']} / {n} | {c['used']} / {n} | {c['api']} / {n} "
+                   f"| {c['unsure']} / {n} |")
+    c = alarms.get(CLAIMS)
+    if c:
+        n = sum(c.values())
+        out.append(f"| *{CLAIMS}* | {c['dead']} / {n} | {c['used']} / {n} | {c['api']} / {n} "
+                   f"| {c['unsure']} / {n} |")
+    if public_first is not None:
+        out += ["", f"codebroom lists public names that nothing in the project uses on their own, "
+                f"as *{PUBLIC_KIND}*, and never counts them as dead code: {public_first} of its "
+                "first 10 came from that list. So the last row is a second draw, made after "
+                "seeing the table above, from codebroom's other reports only. Those were "
+                "shuffled among two fresh reports from each other tool and judged the same way."]
+    out += ["", "*Public API* reports are right that nothing in the repository uses the name, "
+            "but these are libraries: deleting a public name breaks their users. With samples "
+            "this small, read the table as a rough guide; the false-alarm rates in `RESULTS.md` "
+            "come from a corpus where every item is labelled.", ""]
+    return out
+
+
+def method(labels, rows, tools, alarms=None):
     from collections import Counter
     dropped, skipped = Counter(), Counter()
     for data in labels["repos"].values():
@@ -540,14 +611,179 @@ def method(labels, rows, tools):
            "5. Each tool ran on a fresh copy of the whole repository at the commit's parent, "
            "with the options used in `RESULTS.md`. An item is found if the tool reported its "
            "name on one of its lines: the `def` line or a decorator, the import statement, the "
-           "assignment, or the argument.", "",
+           "assignment, or the argument. *Seconds per run* is the median time of one run, with "
+           "other runs going on at the same time, so read it as rough. Skylos checks what it "
+           "finds by searching the code, and by default stops after 120 seconds and leaves out "
+           "whatever it hasn't checked; here it got an hour (`SKYLOS_GREP_BUDGET=3600`), so its "
+           "results don't depend on how busy the machine was. It ran without ripgrep, which "
+           "Skylos says makes that search much faster.", "",
            "Dropped as not clearly unused before the commit: "
            + ", ".join(f"{v} ({k})" for k, v in dropped.most_common()) + ". Commits skipped: "
            + ", ".join(f"{v} ({k})" for k, v in skipped.most_common()) + ".", "",
-           "What this doesn't measure: false alarms. The tools also reported many other things "
-           "at those commits, and those aren't necessarily wrong, because maintainers don't "
-           "delete all their dead code at once. The false-alarm rates in `RESULTS.md` come from "
-           "a corpus where every item is labelled.", ""]
+           "Each tool also reported many things nobody deleted. Those aren't necessarily wrong, "
+           "because maintainers don't delete all their dead code at once"
+           + (", so a sample of them was judged by hand (below)." if alarms else
+              ". The false-alarm rates in `RESULTS.md` come from a corpus where every item is "
+              "labelled."), ""]
+    return out
+
+
+# -- false alarms, judged blind ----------------------------------------------------------
+VERDICTS = {"dead": "dead code", "used": "used: a false alarm",
+            "api": "public API nothing here uses", "unsure": "can't tell"}
+
+
+def newest(labels):
+    """Per repository, the most recent labelled commit."""
+    return {repo: max((c for c in data["commits"] if any(not i["excluded"] for i in c["items"])),
+                      key=lambda c: c["date"]) for repo, data in labels["repos"].items()}
+
+
+def drawn(labels, done, per_tool, seed):
+    """{tool: [(repo, parent, file, line, name), ...]}: reports no label explains, at random."""
+    rng, picks, pools = random.Random(seed), {}, {}
+    for t in compare.tools():
+        pool = set()
+        for repo, c in newest(labels).items():
+            r = done.get(f"{t.name}|{repo}|{c['parent']}")
+            items = [i for i in c["items"] if not i["excluded"]]
+            for f in (r["findings"] if r and not r["error"] else []):
+                if f[3] and not any(found_by(i, [f]) for i in items):
+                    pool.add((repo, c["parent"], f[0], f[1], f[3]))
+        if t.base and pools.get(t.base) == pool:
+            continue  # a variant that reports exactly what its base tool does
+        pools[t.name] = pool
+        picks[t.name] = rng.sample(sorted(pool), min(per_tool, len(pool)))
+    return picks
+
+
+CLAIMS = "codebroom, dead-code claims only"
+
+
+def claims(labels, done, per_tool, seed):
+    """codebroom keeps public names nothing uses in a list of their own and never counts them
+    as dead. This draws from its other reports only, avoiding the first draw, plus decoys:
+    two more reports per other tool, so the list still doesn't say whose report is whose."""
+    first = drawn(labels, done, per_tool, seed)
+    seen = {k for picks in first.values() for k in picks}
+    rng, picks = random.Random(seed + 2), {}
+    for t in compare.tools():
+        if t.name not in first:
+            continue
+        pool = set()
+        for repo, c in newest(labels).items():
+            r = done.get(f"{t.name}|{repo}|{c['parent']}")
+            items = [i for i in c["items"] if not i["excluded"]]
+            for f in (r["findings"] if r and not r["error"] else []):
+                key = (repo, c["parent"], f[0], f[1], f[3])
+                public = len(f) > 4 and f[4].startswith(PUBLIC_KIND)
+                if f[3] and key not in seen and not public and not any(found_by(i, [f]) for i in items):
+                    pool.add(key)
+        name = CLAIMS if t.name == "codebroom" else t.name
+        picks[name] = rng.sample(sorted(pool), min(per_tool if t.name == "codebroom" else 2, len(pool)))
+        seen |= set(picks[name])
+    return picks
+
+
+PUBLIC_KIND = "public, unused inside this project"
+
+
+def pool_of(name, labels, done):
+    """A tool's reports, in the newest labelled commit of each repository, that no label explains."""
+    pool = set()
+    for repo, c in newest(labels).items():
+        r = done.get(f"{name}|{repo}|{c['parent']}")
+        items = [i for i in c["items"] if not i["excluded"]]
+        for f in (r["findings"] if r and not r["error"] else []):
+            if f[3] and not any(found_by(i, [f]) for i in items):
+                pool.add((repo, c["parent"], f[0], f[1], f[3]))
+    return pool
+
+
+def redrawn(labels, done, tool, per_tool, seed, judged_keys):
+    """Draw one tool's reports again after its runs were redone (seed + 4), plus two reports
+    nobody has judged yet from each other tool, so the list still doesn't say whose is whose."""
+    rng = random.Random(seed + 4)
+    pools = {t.name: pool_of(t.name, labels, done) for t in compare.tools()}
+    picks = {tool: rng.sample(sorted(pools[tool]), min(per_tool, len(pools[tool])))}
+    seen = set(picks[tool]) | judged_keys
+    for t in compare.tools():
+        if t.name == tool or (t.base and pools.get(t.base) == pools[t.name]):
+            continue
+        fresh = sorted(pools[t.name] - seen)
+        picks[t.name] = rng.sample(fresh, min(2, len(fresh)))
+        seen |= set(picks[t.name])
+    return picks
+
+
+def sample(repos, labels_path, cache, out, per_tool, seed, keep, second=False, redraw=None,
+           verdicts_path=None):
+    """Write the drawn reports as one shuffled list, without saying which tool made them."""
+    labels = json.loads(Path(labels_path).read_text("utf-8"))
+    done = json.loads(Path(cache).read_text("utf-8"))
+    by_name = {Path(r).name: r for r in repos}
+    if redraw:
+        data = json.loads(Path(verdicts_path).read_text("utf-8"))
+        old = {tuple(k): sid for sid, k in data["keys"].items()}
+        picks = redrawn(labels, done, redraw, per_tool, seed, set(old))
+        keys = sorted({k for ks in picks.values() for k in ks if k not in old})
+        random.Random(seed + 5).shuffle(keys)
+        start = 1 + max(int(sid[1:]) for sid in data["keys"])
+        draw = {sid: list(k) for k, sid in old.items() if k in set(picks[redraw])}
+        Path(out).with_suffix(".draw.json").write_text(json.dumps(  # its picks judged before
+            {"tool": redraw, "judged": draw, "new": [list(k) for k in picks[redraw]
+                                                     if k not in old]}, indent=1) + "\n", "utf-8")
+    else:
+        draw = claims if second else drawn
+        keys = sorted({k for picks in draw(labels, done, per_tool, seed).values() for k in picks})
+        random.Random(seed + (3 if second else 1)).shuffle(keys)
+        start = 1 + (len(json.loads(Path(out).with_name("sample.keys.json").read_text("utf-8")))
+                     if second else 0)
+    trees, lines = {}, ["# Reports to judge", "",
+                        "Verdicts: " + ", ".join(f"`{k}` ({v})" for k, v in VERDICTS.items()), ""]
+    for n, (repo, parent, file, line, name) in enumerate(keys, start):
+        root = Path(keep) / f"{repo}-{parent[:9]}"
+        if root not in trees:
+            if not root.is_dir():
+                checkout(by_name[repo], parent, root)
+            trees[root] = {p.relative_to(root).as_posix(): p.read_text("utf-8", "replace")
+                           for p in root.rglob("*")
+                           if p.is_file() and p.suffix in (".py", ".pyi", ".rst", ".md", ".txt",
+                                                           ".toml", ".cfg", ".ini")}
+        text = trees[root].get(file, "").splitlines()
+        lines += [f"## S{n:02} {repo} `{file}:{line}` `{name}`", "", "```"]
+        lines += [f"{'>' if i == line else ' '}{i:5} | {text[i - 1]}"
+                  for i in range(max(1, line - 2), min(len(text), line + 2) + 1)]
+        word, hits = re.compile(rf"\b{re.escape(name)}\b"), []
+        for path, body in sorted(trees[root].items()):
+            for i, row in enumerate(body.splitlines(), 1):
+                if word.search(row) and not (path == file and i == line):
+                    hits.append(f"{path}:{i}: {row.strip()[:110]}")
+        lines += ["```", "", f"`{name}` appears {len(hits)} other times"
+                  + (":" if hits else "."), ""]
+        lines += [f"    {h}" for h in hits[:14]] + (["    ..."] if len(hits) > 14 else []) + [""]
+    Path(out).write_text("\n".join(lines) + "\n", "utf-8")
+    Path(out).with_suffix(".keys.json").write_text(json.dumps(
+        {f"S{n:02}": list(k) for n, k in enumerate(keys, start)}, indent=1) + "\n", "utf-8")
+    print(f"wrote {out}: {len(keys)} reports", file=sys.stderr)
+
+
+def judged(labels, done, verdicts_path):
+    """{tool: Counter(verdict)} over the reports drawn for each tool. The draws are kept with
+    the verdicts, so rerunning one tool can't change which reports count for another."""
+    from collections import Counter
+    data = json.loads(Path(verdicts_path).read_text("utf-8"))
+    out = {tool: Counter(data["verdicts"][sid][0] for sid in sids)
+           for tool, sids in data["draws"].items()}
+    said = {}
+    for repo, c in newest(labels).items():
+        r = done.get(f"codebroom|{repo}|{c['parent']}") or {"findings": []}
+        for f in r["findings"]:
+            said[(repo, c["parent"], f[0], f[1], f[3])] = f[4] if len(f) > 4 else ""
+    out["public in codebroom's first draw"] = sum(
+        1 for sid in data["draws"]["codebroom"]
+        if said.get(tuple(data["keys"][sid]), "").startswith(PUBLIC_KIND))
+    out["redrawn"] = data.get("redrawn", {})
     return out
 
 
@@ -565,11 +801,30 @@ def main():
     r.add_argument("--workers", type=int, default=6)
     r.add_argument("--timeout", type=int, default=900)
     r.add_argument("--cache", help="keep raw results in this JSON file and reuse them")
+    r.add_argument("--verdicts", help="judged reports, from `sample`, to score false alarms")
+    sp = sub.add_parser("sample", help="draw reports per tool and list them, blind, to judge")
+    sp.add_argument("repos", nargs="+")
+    sp.add_argument("--labels", default=HERE / "deletions" / "labels.json")
+    sp.add_argument("--cache", required=True)
+    sp.add_argument("--out", required=True)
+    sp.add_argument("--keep", required=True, help="folder for the checked-out copies")
+    sp.add_argument("--second", action="store_true",
+                    help="draw codebroom's dead-code claims only, among decoys")
+    sp.add_argument("--redraw", metavar="TOOL",
+                    help="draw this tool's reports again, after its runs were redone")
+    sp.add_argument("--verdicts", default=HERE / "deletions" / "verdicts.json")
+    for p in (r, sp):
+        p.add_argument("--per-tool", type=int, default=10)
+        p.add_argument("--seed", type=int, default=2026)
     args = ap.parse_args()
     if args.cmd == "mine":
         mine(args.repos, args.out)
+    elif args.cmd == "sample":
+        sample(args.repos, args.labels, args.cache, args.out, args.per_tool, args.seed, args.keep,
+               args.second, args.redraw, args.verdicts)
     else:
-        run(args.repos, args.labels, args.out, args.tool, args.workers, args.timeout, args.cache)
+        run(args.repos, args.labels, args.out, args.tool, args.workers, args.timeout, args.cache,
+            args.verdicts)
 
 
 if __name__ == "__main__":

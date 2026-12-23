@@ -117,6 +117,18 @@ Keep a limit in CI: `codebroom complexity --max "O(n^2)" --check`.
 - On an existing codebase, `codebroom scan --update-baseline` records today's
   findings, and `--baseline .codebroom-baseline.json` then reports only new ones.
 
+## In VS Code
+
+The extension in [editors/vscode](editors/vscode) shows findings as you work: dead code fades
+out, a quick fix removes it with the same edit `clean` makes, and each function shows its
+Big-O above it. It isn't on the Marketplace yet. To install it from a checkout:
+
+```
+cd editors/vscode
+npx @vscode/vsce package
+code --install-extension codebroom-0.2.0.vsix
+```
+
 ## Configuration
 
 In `pyproject.toml` (or `.codebroom.toml`):
@@ -161,12 +173,53 @@ codebroom run app.py         # how much installed code really ran (3.12+)
 codebroom slim app.py out    # experimental: copy only reachable package code
 ```
 
-## Tested on
+## How accurate it is
 
-Flask, requests, HTTPie, Rich, Click, HTTPX and the standard library (593 files,
-14,311 functions analysed for complexity with no errors). See
-[benchmarks/RESULTS.md](benchmarks/RESULTS.md) for a side-by-side accuracy test
-against Vulture, deadcode and Skylos.
+The maintainers of Flask, requests, Click, HTTPX and Rich deleted 93 functions, classes,
+constants, variables, imports and arguments in commits that say they were unused. Each
+tool ran on the code as it was just before each deletion
+([benchmarks/DELETIONS.md](benchmarks/DELETIONS.md)):
+
+| Tool | Found | Found in private code | Of 10 sampled reports: dead | used by something |
+|---|---|---|---|---|
+| Skylos 5.13 | 59 (63%) | 47 of 61 (77%) | 5 | 1 |
+| Skylos 5.13, `--no-grep-verify` | 59 (63%) | 47 (77%) | 3 | 5 |
+| codebroom 0.2.0 | 55 (59%) | 49 (80%) | 3 | 5 |
+| deadcode 2.7 | 52 (56%) | 27 (44%) | 0 | 7 |
+| Vulture 2.16 | 40 (43%) | 15 (25%) | 0 | 10 |
+| chokkin 0.7 | 22 (24%) | 5 (8%) | 4 | 1 |
+
+The samples were picked at random from each tool's other reports and judged without knowing
+which tool made them; the rest of each sample were public names nothing in the repository
+uses. codebroom's sample is of its dead-code claims only, since it lists unused public names
+separately and doesn't call them dead.
+
+What that means:
+
+- **Skylos is the most accurate.** It found as many deleted items as any tool, and only 1 of
+  its 10 sampled reports was a false alarm, because it searches the code for each name before
+  reporting it. It is also the slowest: 85 seconds a run here without ripgrep, against about
+  2 for codebroom.
+- **codebroom finds the most dead private code**, the kind that is safe to delete: 49 of 61,
+  two more than Skylos. It misses public names in libraries on purpose, because other
+  people's code may use them. It lists those separately, as *public, unused inside this
+  project*, and doesn't count them as dead.
+- **codebroom is wrong too often.** Of its 10 sampled dead-code claims, 5 were code that
+  something did use:
+  - three socket and import hooks that Python calls by name, in the copies of urllib3
+    and six that requests used to bundle
+  - an import kept for its side effect, as the comment above it says
+  - a variable an example prints with `log_locals=True`
+
+  Two more were public names. Review findings before deleting, and use `clean --test` so
+  the tests catch a bad removal.
+- Nobody picked these examples with codebroom in mind, and codebroom wasn't changed after
+  seeing them. On the labelled corpus in [benchmarks/RESULTS.md](benchmarks/RESULTS.md),
+  codebroom finds 42 of 42 with no false alarms, but its rules were tuned there, so that
+  score is optimistic.
+
+It also runs cleanly on HTTPie and the whole standard library (593 files, 14,311 functions
+analysed for complexity with no errors).
 
 ## Licence
 

@@ -2,7 +2,9 @@
 
     python benchmarks/compare.py            # run every tool, write benchmarks/RESULTS.md
     python benchmarks/compare.py --setup    # first install the other tools (benchmarks/.venv-tools)
-    python benchmarks/compare.py --corpus benchmarks/holdout --out benchmarks/HOLDOUT.md
+    python benchmarks/compare.py --corpus DIR --out FILE  # another corpus marked the same way
+
+benchmarks/deletions.py scores the same tools on code real maintainers deleted.
 
 Ground truth is marked inline in benchmarks/corpus. A line ending in `# expect: dead` is
 where a dead item starts (the def/class line, the import, the first unreachable statement,
@@ -42,8 +44,15 @@ STOPS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 FAMILY = {"import": "import", "function": "def", "class": "def", "definition": "def",
           "unreachable": "unreachable", "variable": "name", "argument": "name",
           "constant": "name", "attribute": "name"}
+# Skylos checks its candidates against the code with grep. By default it stops after 120 s and
+# leaves out every candidate it hasn't checked, so what it reports would depend on how busy the
+# machine is. It gets time to finish here, and parse_skylos fails any run that still didn't.
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", NO_COLOR="1",
-           PYTHONDONTWRITEBYTECODE="1")
+           PYTHONDONTWRITEBYTECODE="1", SKYLOS_GREP_BUDGET="3600")
+
+
+class Incomplete(ValueError):
+    """The tool stopped before it finished, so its report is partial: don't score it."""
 
 
 # -- ground truth ---------------------------------------------------------------
@@ -243,6 +252,9 @@ def parse_deadcode(out):
 
 def parse_skylos(out):
     data = json.loads(out[out.index("{"):])
+    for error in data.get("analysis_errors") or []:
+        if str(error.get("kind", "")).startswith("grep_"):
+            raise Incomplete(f"skylos stopped checking early ({error['kind']})")
     for key, kind in [("unused_imports", "import"), ("unused_functions", "function"),
                       ("unused_classes", "class"), ("unused_variables", "variable"),
                       ("unused_parameters", "argument")]:
@@ -340,6 +352,9 @@ def run(tool, corpus, runs):
                 continue
             try:
                 raw = list(tool.parse(p.stdout))
+            except Incomplete as e:
+                tool.error = str(e)
+                return
             except (ValueError, KeyError) as e:
                 tail = (p.stderr or p.stdout).strip().splitlines()[-1:] or [repr(e)]
                 tool.error = f"failed (exit {p.returncode}): {tail[0]}"
@@ -598,8 +613,9 @@ def main():
     items, corpus, done, notes = ground_truth(), Corpus(), [], []
     if not ARGS:
         notes.append("codebroom 0.2.0 fixed the misses this corpus showed in 0.1.0, so its "
-                      "score here is optimistic. `HOLDOUT.md` scores the tools on a second "
-                      "corpus, written by someone who hadn't seen codebroom's rules.")
+                      "score here is optimistic. `DELETIONS.md` scores the tools on code that "
+                      "real maintainers deleted as unused, which nobody chose with codebroom's "
+                      "rules in mind.")
     for tool in tools():
         print(f"{tool.name} ...", file=sys.stderr, flush=True)
         run(tool, corpus, args.runs)

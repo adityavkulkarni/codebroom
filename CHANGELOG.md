@@ -34,10 +34,16 @@
   `ignore-names`, `disable`, `library`, `fail-on`, `max-complexity`, `baseline`.
 - `# codebroom: ignore` comments.
 - `--format json|sarif|github`, `--fail-on never|safe|any`, `--baseline` /
-  `--update-baseline`, and `--only FILE...` for pre-commit.
+  `--update-baseline`, and `--only FILE...` for pre-commit. In JSON, each finding
+  that can be removed has a `fix`: the lines to replace and their new text.
+- A VS Code extension in `editors/vscode`: dead code shown faded, slow code
+  marked, quick fixes, Big-O above each function, and the HTML report a click away.
 - GitHub Action (`action.yml`), pre-commit hooks (`.pre-commit-hooks.yaml`) and
   a CI workflow for Linux, macOS and Windows on Python 3.11 to 3.14.
-- An accuracy benchmark against other dead-code tools in `benchmarks/`.
+- An accuracy benchmark against other dead-code tools in `benchmarks/`: a labelled
+  corpus (`RESULTS.md`), and code that the maintainers of Flask, requests, Click,
+  HTTPX and Rich deleted as unused (`DELETIONS.md`), with a blind sample of each
+  tool's other reports judged by hand.
 
 ### Changed
 - `clean` tidies the blank lines a removal leaves behind.

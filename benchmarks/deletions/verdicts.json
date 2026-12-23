@@ -1,0 +1,1144 @@
+{
+ "note": "Judged blind: neither list said which tool made each report. S59 to S78 is the second draw: codebroom's dead-code claims among two decoys from each other tool. S79 onwards is the third: skylos's reports drawn again, among two decoys from each other tool, after its runs were redone with time to finish.",
+ "draws": {
+  "codebroom": [
+   "S38",
+   "S23",
+   "S13",
+   "S31",
+   "S42",
+   "S34",
+   "S44",
+   "S12",
+   "S47",
+   "S29"
+  ],
+  "vulture": [
+   "S55",
+   "S21",
+   "S56",
+   "S25",
+   "S15",
+   "S16",
+   "S58",
+   "S43",
+   "S08",
+   "S22"
+  ],
+  "deadcode": [
+   "S06",
+   "S53",
+   "S33",
+   "S24",
+   "S28",
+   "S36",
+   "S49",
+   "S32",
+   "S01",
+   "S54"
+  ],
+  "skylos": [
+   "S41",
+   "S46",
+   "S50",
+   "S59",
+   "S80",
+   "S83",
+   "S85",
+   "S86",
+   "S89",
+   "S91"
+  ],
+  "skylos --no-grep-verify": [
+   "S10",
+   "S35",
+   "S37",
+   "S46",
+   "S04",
+   "S17",
+   "S41",
+   "S45",
+   "S48",
+   "S20"
+  ],
+  "chokkin": [
+   "S27",
+   "S02",
+   "S52",
+   "S57",
+   "S14",
+   "S05",
+   "S37",
+   "S18",
+   "S19",
+   "S35"
+  ],
+  "codebroom, dead-code claims only": [
+   "S72",
+   "S65",
+   "S70",
+   "S74",
+   "S77",
+   "S62",
+   "S67",
+   "S66",
+   "S61",
+   "S60"
+  ]
+ },
+ "redrawn": {
+  "skylos": "with seed 2030, from runs that had time to finish checking; its first ten came from runs that ran out of time"
+ },
+ "replaced draws": {
+  "skylos": [
+   "S03",
+   "S26",
+   "S39",
+   "S51",
+   "S07",
+   "S50",
+   "S09",
+   "S40",
+   "S11",
+   "S30"
+  ]
+ },
+ "keys": {
+  "S01": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_blueprints.py",
+   699,
+   "after_bp"
+  ],
+  "S02": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/_win32_console.py",
+   587,
+   "heading"
+  ],
+  "S03": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "src/flask/wrappers.py",
+   154,
+   "default_mimetype"
+  ],
+  "S04": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   805,
+   "metaclass"
+  ],
+  "S05": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/syntax.py",
+   56,
+   "WINDOWS"
+  ],
+  "S06": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   568,
+   "get_function_code"
+  ],
+  "S07": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "src/click/_winconsole.py",
+   132,
+   "readinto"
+  ],
+  "S08": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "docs/conf.py",
+   31,
+   "intersphinx_mapping"
+  ],
+  "S09": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "src/flask/signals.py",
+   34,
+   "temporarily_connected_to"
+  ],
+  "S10": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   628,
+   "byte2int"
+  ],
+  "S11": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "tests/client/test_redirects.py",
+   412,
+   "host"
+  ],
+  "S12": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/style.py",
+   285,
+   "link_id"
+  ],
+  "S13": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/terminal_theme.py",
+   57,
+   "MONOKAI"
+  ],
+  "S14": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/box.py",
+   380,
+   "DOUBLE_EDGE"
+  ],
+  "S15": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_basic.py",
+   1850,
+   "normal_index"
+  ],
+  "S16": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "tests/test_pretty.py",
+   202,
+   "price"
+  ],
+  "S17": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "src/click/_winconsole.py",
+   164,
+   "writable"
+  ],
+  "S18": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   565,
+   "get_method_function"
+  ],
+  "S19": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/errors.py",
+   17,
+   "StyleStackError"
+  ],
+  "S20": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/console.py",
+   821,
+   "set_live"
+  ],
+  "S21": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   349,
+   "_drop"
+  ],
+  "S22": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "tests/test_pretty.py",
+   164,
+   "ignore"
+  ],
+  "S23": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   541,
+   "create_unbound_method"
+  ],
+  "S24": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_basic.py",
+   1627,
+   "something_else"
+  ],
+  "S25": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "tests/test_commands.py",
+   691,
+   "declare"
+  ],
+  "S26": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/box.py",
+   314,
+   "HORIZONTALS"
+  ],
+  "S27": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/chardet/mbcssm.py",
+   439,
+   "UCS2BESMModel"
+  ],
+  "S28": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/conftest.py",
+   93,
+   "leaks"
+  ],
+  "S29": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/idna/intranges.py",
+   10,
+   "intranges_from_list"
+  ],
+  "S30": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "tests/client/test_redirects.py",
+   40,
+   "scheme"
+  ],
+  "S31": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/traceback.py",
+   910,
+   "zed"
+  ],
+  "S32": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_blueprints.py",
+   302,
+   "foo_bar_foo"
+  ],
+  "S33": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   549,
+   "create_bound_method"
+  ],
+  "S34": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/idna/compat.py",
+   4,
+   "ToASCII"
+  ],
+  "S35": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   590,
+   "viewitems"
+  ],
+  "S36": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_cli.py",
+   623,
+   "merged_command"
+  ],
+  "S37": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/progress.py",
+   1709,
+   "task3"
+  ],
+  "S38": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "httpx/_models.py",
+   921,
+   "aiter_lines"
+  ],
+  "S39": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "tests/client/test_cookies.py",
+   30,
+   "scheme"
+  ],
+  "S40": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "src/click/core.py",
+   334,
+   "_close_callbacks"
+  ],
+  "S41": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "tests/test_requests.py",
+   2238,
+   "urllib3"
+  ],
+  "S42": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "httpx/_models.py",
+   140,
+   "is_ssl"
+  ],
+  "S43": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "httpx/_client.py",
+   1444,
+   "exc_value"
+  ],
+  "S44": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/control.py",
+   107,
+   "move_to_column"
+  ],
+  "S45": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "tests/test_requests.py",
+   1573,
+   "s"
+  ],
+  "S46": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "tests/client/test_redirects.py",
+   40,
+   "port"
+  ],
+  "S47": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/layout.py",
+   315,
+   "unsplit"
+  ],
+  "S48": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/repr.py",
+   48,
+   "angular"
+  ],
+  "S49": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_basic.py",
+   534,
+   "is_permanent"
+  ],
+  "S50": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/_export_format.py",
+   76,
+   "_SVG_CLASSES_PREFIX"
+  ],
+  "S51": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/chardet/hebrewprober.py",
+   139,
+   "NORMAL_TSADI"
+  ],
+  "S52": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/prompt.py",
+   328,
+   "FloatPrompt"
+  ],
+  "S53": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "httpx/_status_codes.py",
+   93,
+   "UNAUTHORIZED"
+  ],
+  "S54": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/_win32_console.py",
+   166,
+   "restype"
+  ],
+  "S55": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "docs/conf.py",
+   8,
+   "author"
+  ],
+  "S56": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "tests/test_arguments.py",
+   735,
+   "myarg"
+  ],
+  "S57": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/connection.py",
+   366,
+   "UnverifiedHTTPSConnection"
+  ],
+  "S58": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "tests/test_chain.py",
+   202,
+   "bad_cli2"
+  ],
+  "S59": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "src/click/_compat.py",
+   575,
+   "_default_text_stdin"
+  ],
+  "S60": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "examples/termui/termui.py",
+   42,
+   "item"
+  ],
+  "S61": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   346,
+   "_reuse"
+  ],
+  "S62": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   253,
+   "recv"
+  ],
+  "S63": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/connection.py",
+   97,
+   "default_port"
+  ],
+  "S64": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_appctx.py",
+   195,
+   "teardown_req"
+  ],
+  "S65": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/models.py",
+   17,
+   "encodings"
+  ],
+  "S66": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/compat.py",
+   40,
+   "quote_plus"
+  ],
+  "S67": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "examples/log.py",
+   55,
+   "movies"
+  ],
+  "S68": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/utils.py",
+   314,
+   "dict_from_cookiejar"
+  ],
+  "S69": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_blueprints.py",
+   733,
+   "after_app"
+  ],
+  "S70": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "src/flask/cli.py",
+   582,
+   "_path_is_ancestor"
+  ],
+  "S71": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   789,
+   "wraps"
+  ],
+  "S72": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/contrib/pyopenssl.py",
+   398,
+   "set_default_verify_paths"
+  ],
+  "S73": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/idna/codec.py",
+   109,
+   "getregentry"
+  ],
+  "S74": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   184,
+   "find_module"
+  ],
+  "S75": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "setup.py",
+   20,
+   "finalize_options"
+  ],
+  "S76": [
+   "httpx",
+   "6421575f5fef92fe8eb055d5ca1b87062b38b4d0",
+   "httpx/_client.py",
+   702,
+   "reason_phrase"
+  ],
+  "S77": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/_inspect.py",
+   249,
+   "get_object_types_mro_as_strings"
+  ],
+  "S78": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/utils.py",
+   40,
+   "dict_to_sequence"
+  ],
+  "S79": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "tests/test_chain.py",
+   157,
+   "make_strip"
+  ],
+  "S80": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "tests/test_requests.py",
+   1391,
+   "r"
+  ],
+  "S81": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "examples/log.py",
+   54,
+   "foo"
+  ],
+  "S82": [
+   "click",
+   "3cbcf9b11546f4cf10b36d3e2e531733ba6fe001",
+   "src/click/_winconsole.py",
+   220,
+   "isatty"
+  ],
+  "S83": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   43,
+   "class_types"
+  ],
+  "S84": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_blueprints.py",
+   305,
+   "bar_foo"
+  ],
+  "S85": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   812,
+   "add_metaclass"
+  ],
+  "S86": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   800,
+   "with_metaclass"
+  ],
+  "S87": [
+   "flask",
+   "2f5a2ab82ee17f5e14b8ecf0a4b3b07ceafeee98",
+   "tests/test_user_error_handler.py",
+   28,
+   "handle_500"
+  ],
+  "S88": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/utils.py",
+   222,
+   "parse_list_header"
+  ],
+  "S89": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/packages/six.py",
+   670,
+   "assertRaisesRegex"
+  ],
+  "S90": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/compat.py",
+   61,
+   "OrderedDict"
+  ],
+  "S91": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "tests/test_requests.py",
+   1549,
+   "s"
+  ],
+  "S92": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/progress.py",
+   829,
+   "TotalFileSizeColumn"
+  ],
+  "S93": [
+   "rich",
+   "b17c6169a4188d4a0ecb0153072a0061e62b8ec7",
+   "rich/terminal_theme.py",
+   81,
+   "DIMMED_MONOKAI"
+  ],
+  "S94": [
+   "requests",
+   "44106f18b75bfbafa63b1a1910366d57d554bc41",
+   "requests/packages/urllib3/filepost.py",
+   41,
+   "iter_fields"
+  ]
+ },
+ "verdicts": {
+  "S01": [
+   "used",
+   "registered by @bp.after_request"
+  ],
+  "S02": [
+   "dead",
+   "assigned in the demo block, never read"
+  ],
+  "S03": [
+   "used",
+   "overrides Werkzeug's Response.default_mimetype, which Werkzeug reads"
+  ],
+  "S04": [
+   "used",
+   "referenced two lines later: type.__new__(metaclass, ...)"
+  ],
+  "S05": [
+   "dead",
+   "never read in rich/syntax.py and never imported from it"
+  ],
+  "S06": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S07": [
+   "used",
+   "io.RawIOBase protocol method, called by io's buffered readers"
+  ],
+  "S08": [
+   "used",
+   "Sphinx reads it from docs/conf.py"
+  ],
+  "S09": [
+   "api",
+   "stub that keeps blinker's Signal API when blinker is missing"
+  ],
+  "S10": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S11": [
+   "dead",
+   "unpacked from url, never read"
+  ],
+  "S12": [
+   "api",
+   "public Style property; only tests use it"
+  ],
+  "S13": [
+   "api",
+   "public terminal theme; the docs import it"
+  ],
+  "S14": [
+   "used",
+   "the box demo reads it by name with getattr(box, box_name)"
+  ],
+  "S15": [
+   "used",
+   "registered by @app.route"
+  ],
+  "S16": [
+   "used",
+   "dataclass field the test sets and pretty-prints"
+  ],
+  "S17": [
+   "used",
+   "io.RawIOBase protocol method"
+  ],
+  "S18": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S19": [
+   "api",
+   "public exception class in rich.errors; never raised, but users may catch it"
+  ],
+  "S20": [
+   "used",
+   "rich/live.py calls console.set_live(self)"
+  ],
+  "S21": [
+   "used",
+   "needed by the socket wrapper's makefile reference counting, as its docstring says"
+  ],
+  "S22": [
+   "used",
+   "dataclass field; the test checks repr=False hides it"
+  ],
+  "S23": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S24": [
+   "used",
+   "registered by @app.route and named in url_for('something_else')"
+  ],
+  "S25": [
+   "used",
+   "registered by @cli.command()"
+  ],
+  "S26": [
+   "used",
+   "the box demo reads it by name with getattr(box, box_name)"
+  ],
+  "S27": [
+   "dead",
+   "chardet state-machine model that no prober uses"
+  ],
+  "S28": [
+   "used",
+   "read on the next two lines"
+  ],
+  "S29": [
+   "dead",
+   "idna helper for its data-building tools; nothing in this repository calls it"
+  ],
+  "S30": [
+   "dead",
+   "unpacked from url, never read"
+  ],
+  "S31": [
+   "used",
+   "the demo installs tracebacks with show_locals=True to display it"
+  ],
+  "S32": [
+   "used",
+   "registered by @bp.route"
+  ],
+  "S33": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S34": [
+   "api",
+   "idna's compatibility API (ToASCII/ToUnicode)"
+  ],
+  "S35": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S36": [
+   "used",
+   "registered by @merged.cli.command"
+  ],
+  "S37": [
+   "dead",
+   "assigned in the demo, never read (the call itself has to stay)"
+  ],
+  "S38": [
+   "api",
+   "documented Response method"
+  ],
+  "S39": [
+   "dead",
+   "unpacked from url, never read"
+  ],
+  "S40": [
+   "dead",
+   "set in Context.__init__, never read anywhere"
+  ],
+  "S41": [
+   "used",
+   "the import is what test_vendor_aliases checks"
+  ],
+  "S42": [
+   "api",
+   "documented URL property"
+  ],
+  "S43": [
+   "used",
+   "required by the __aexit__ signature"
+  ],
+  "S44": [
+   "api",
+   "public Control classmethod; only tests use it"
+  ],
+  "S45": [
+   "dead",
+   "Session created and never used"
+  ],
+  "S46": [
+   "dead",
+   "unpacked from url, never read"
+  ],
+  "S47": [
+   "api",
+   "public Layout method; only tests use it"
+  ],
+  "S48": [
+   "used",
+   "read on line 63 of the same function"
+  ],
+  "S49": [
+   "used",
+   "read by a closure when run_test() runs the request"
+  ],
+  "S50": [
+   "dead",
+   "never used"
+  ],
+  "S51": [
+   "dead",
+   "chardet constant never used"
+  ],
+  "S52": [
+   "api",
+   "documented prompt class"
+  ],
+  "S53": [
+   "api",
+   "public status code (httpx.codes.UNAUTHORIZED)"
+  ],
+  "S54": [
+   "used",
+   "ctypes reads restype when calling the function"
+  ],
+  "S55": [
+   "used",
+   "Sphinx reads it from docs/conf.py"
+  ],
+  "S56": [
+   "used",
+   "Click passes it to the callback, so the function must accept it"
+  ],
+  "S57": [
+   "api",
+   "urllib3 keeps this public alias for its own tests"
+  ],
+  "S58": [
+   "used",
+   "the decorated definition is the test: it must raise"
+  ],
+  "S59": [
+   "dead",
+   "never referenced; its stdout and stderr siblings are used"
+  ],
+  "S60": [
+   "dead",
+   "the example's process_slowly never reads it"
+  ],
+  "S61": [
+   "used",
+   "needed by the socket wrapper's makefile reference counting, as its docstring says"
+  ],
+  "S62": [
+   "used",
+   "socket API method: on Python 2, which this version supports, the file object makefile returns reads with recv (reason corrected after judging; the first one said recv_into calls it, which it doesn't)"
+  ],
+  "S63": [
+   "used",
+   "overrides http.client.HTTPConnection.default_port, which http.client reads"
+  ],
+  "S64": [
+   "used",
+   "registered by @app.teardown_request"
+  ],
+  "S65": [
+   "used",
+   "imported for its side effect, as the comment above it explains"
+  ],
+  "S66": [
+   "api",
+   "requests.compat re-exports it for users"
+  ],
+  "S67": [
+   "used",
+   "the example logs with log_locals=True to display it"
+  ],
+  "S68": [
+   "api",
+   "documented in docs/api.rst"
+  ],
+  "S69": [
+   "used",
+   "registered by @bp.after_app_request"
+  ],
+  "S70": [
+   "dead",
+   "never referenced"
+  ],
+  "S71": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S72": [
+   "api",
+   "part of the SSLContext-compatible interface; nothing here calls it"
+  ],
+  "S73": [
+   "api",
+   "idna's codec registration entry point"
+  ],
+  "S74": [
+   "used",
+   "import-system finder protocol method"
+  ],
+  "S75": [
+   "used",
+   "setuptools calls it"
+  ],
+  "S76": [
+   "dead",
+   "unpacked and never used; the code reads response.reason_phrase instead"
+  ],
+  "S77": [
+   "dead",
+   "only is_object_one_of_types calls it, and only tests call that"
+  ],
+  "S78": [
+   "api",
+   "public function in requests.utils; undocumented, but users can import it"
+  ],
+  "S79": [
+   "used",
+   "registered by @cli.command(\"strip\")"
+  ],
+  "S80": [
+   "dead",
+   "assigned inside pytest.raises and never read (the call itself has to stay)"
+  ],
+  "S81": [
+   "used",
+   "the example logs with log_locals=True to display it"
+  ],
+  "S82": [
+   "used",
+   "ConsoleStream stands in for a text stream, and click's isatty() helper calls stream.isatty()"
+  ],
+  "S83": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S84": [
+   "used",
+   "registered by @bp.route; the test requests /py/bar/foo"
+  ],
+  "S85": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S86": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S87": [
+   "used",
+   "registered by @app.errorhandler(500)"
+  ],
+  "S88": [
+   "api",
+   "public function in requests.utils; undocumented, but users can import it"
+  ],
+  "S89": [
+   "api",
+   "part of six's documented API (vendored)"
+  ],
+  "S90": [
+   "used",
+   "requests/sessions.py imports it from requests.compat"
+  ],
+  "S91": [
+   "dead",
+   "Session created and never used"
+  ],
+  "S92": [
+   "api",
+   "documented progress column"
+  ],
+  "S93": [
+   "api",
+   "public terminal theme in rich.terminal_theme"
+  ],
+  "S94": [
+   "api",
+   "deprecated in urllib3 1.6 but still public; nothing here calls it"
+  ]
+ }
+}

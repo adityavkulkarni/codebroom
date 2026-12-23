@@ -214,6 +214,15 @@ other than the current one, for example `codebroom scan path/to/project`.
   `tkinter`'s `BaseWidget._do` (marked "XXX Obsolete" and never called), and
   `_ascii_split` in `email.header`, which never reads its `splitchars`
   parameter because it uses `self._splitchars` instead.
+- **Against code real maintainers deleted:** of 93 functions, classes,
+  constants, variables, imports and arguments that the maintainers of those
+  five projects removed as unused, codebroom had reported 55 (59%), and 49 of
+  the 61 private ones (80%), more than any other tool tested. But in a blind
+  sample of 10 of its dead-code claims, only 3 were dead code: 5 were used by
+  something, mostly socket and import hooks that Python calls by name, and 2
+  were public names. Skylos, which searches the code for each name before
+  reporting it, found 59 of the 93 and was wrong once in its sample of 10. See
+  `benchmarks/DELETIONS.md`.
 
 These are well-kept projects, so small numbers are expected.
 
