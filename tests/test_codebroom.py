@@ -253,6 +253,23 @@ def test_html_report_call_graph_marks_dead_code_and_chains(tmp_path):
         ("old", "helper", 0)]
 
 
+def test_json_fix_is_the_edit_clean_makes(tmp_path, capsys):
+    src = ("import os\nimport sys\n\n\ndef old():\n    return 1\n\n\n"
+           "def live():\n    return 2\n\n\nprint(sys.argv, live())\n")
+    (tmp_path / "a.py").write_text(src)
+    assert main(["scan", str(tmp_path), "--json"]) == 0
+    found = {f["name"]: f for f in json.loads(capsys.readouterr().out)["findings"]}
+    lines = src.splitlines(keepends=True)
+
+    def apply(fix):
+        return "".join(lines[:fix["line"] - 1]) + fix["text"] + "".join(lines[fix["end"]:])
+
+    assert found["os"]["safe"] and apply(found["os"]["fix"]) == clean.plan({"a.py": src})[0]["a.py"]
+    assert not found["old"]["safe"]  # offered one at a time, never by `clean` without --aggressive
+    assert apply(found["old"]["fix"]) == src.replace("def old():\n    return 1\n\n\n", "")
+    assert "fix" not in found.get("live", {})
+
+
 def test_report_data_cannot_close_its_script_element():
     from codebroom.report import _json
     assert "</" not in _json({"name": "</script><script>alert(1)</script>"})

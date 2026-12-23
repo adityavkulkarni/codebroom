@@ -23,6 +23,22 @@ jobs:
       - name: codebroom on itself
         run: codebroom scan . --fail-on safe
 
+  vscode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test  # with CODEBROOM_PYTHON set, the extension also runs against real codebroom
+        working-directory: editors/vscode
+        env:
+          CODEBROOM_PYTHON: python
+
   package:
     runs-on: ubuntu-latest
     steps:

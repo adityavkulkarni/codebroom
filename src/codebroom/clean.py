@@ -34,6 +34,28 @@ def splice(lines, start, end, new):
     del lines[i - above:i - above + drop]
 
 
+def fix_for(edit, lines):
+    """One finding's edit as the smallest change to its file, for an editor to make:
+    replace lines `line` to `end` (1-based, inclusive) with `text`. None if nothing changes."""
+    start, end, new = edit
+    lo, hi = start - 1, end  # splice changes nothing outside these and the blank lines next to them
+    while lo > 0 and _blank(lines[lo - 1]):
+        lo -= 1
+    while hi < len(lines) and _blank(lines[hi]):
+        hi += 1
+    after = list(lines)
+    splice(after, start, end, new)
+    n, m = len(lines), len(after)
+    a, b = lo, n - hi
+    while a < min(n, m) - b and lines[a] == after[a]:
+        a += 1
+    while a + b < min(n, m) and lines[n - 1 - b] == after[m - 1 - b]:
+        b += 1
+    if n == m == a + b:
+        return None
+    return {"line": a + 1, "end": n - b, "text": "".join(after[a:m - b])}
+
+
 def plan(sources, words=(), aggressive=False, library=False, config=None):
     """Return {file: new source}. Repeats, since one removal can expose another."""
     now, fixed = dict(sources), []

@@ -1,0 +1,63 @@
+{
+  "name": "codebroom",
+  "displayName": "codebroom",
+  "description": "Dead code faded out with safe quick fixes, and the Big-O time and space of every Python function",
+  "version": "0.2.0",
+  "publisher": "adityavkulkarni",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/adityavkulkarni/codebroom"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": ["Linters", "Other"],
+  "keywords": ["python", "dead code", "unused", "complexity", "big-o"],
+  "activationEvents": ["onLanguage:python", "workspaceContains:**/*.py"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {"command": "codebroom.scan", "title": "Check the workspace again", "category": "codebroom"},
+      {"command": "codebroom.report", "title": "Open the HTML report", "category": "codebroom"},
+      {"command": "codebroom.fixFile", "title": "Apply the safe fixes in this file", "category": "codebroom"},
+      {"command": "codebroom.showOutput", "title": "Show output", "category": "codebroom"}
+    ],
+    "configuration": {
+      "title": "codebroom",
+      "properties": {
+        "codebroom.command": {
+          "type": "array",
+          "items": {"type": "string"},
+          "default": [],
+          "markdownDescription": "How to start codebroom, for example `[\"python\", \"-m\", \"codebroom\"]`. Empty: `codebroom` from the PATH, then the Python extension's interpreter."
+        },
+        "codebroom.scanOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check the workspace again when a Python file is saved, added or deleted."
+        },
+        "codebroom.severity": {
+          "type": "string",
+          "enum": ["hint", "information", "warning"],
+          "default": "hint",
+          "markdownDescription": "How dead code is shown. `hint` only fades it out, like unused names in Pylance; the others also list it under Problems."
+        },
+        "codebroom.complexityLenses": {
+          "type": "string",
+          "enum": ["nonConstant", "all", "off"],
+          "default": "nonConstant",
+          "markdownDescription": "Show the Big-O time and space above functions: `nonConstant` skips functions that are O(1) in both."
+        },
+        "codebroom.showPublic": {
+          "type": "boolean",
+          "default": false,
+          "description": "In a library, also show public names nothing in the project uses. Other people's code may still use them."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/lib.test.js test/extension.test.js"
+  }
+}

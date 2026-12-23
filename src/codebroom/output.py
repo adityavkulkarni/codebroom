@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import __version__
+from .clean import fix_for
 from .config import slug
 from .scan import NOT_DEAD, PUBLIC
 
@@ -55,9 +56,14 @@ def new_only(findings, baseline):
     return out
 
 
-def as_dict(f):
-    return {"kind": f.kind, "rule": slug(f.kind), "file": f.file, "line": f.line, "end": f.end,
-            "name": f.name, "message": f.message, "safe": f.safe}
+def as_dict(f, lines=None):
+    """A finding as JSON. Given its file's lines, `fix` is the change that removes it."""
+    found = {"kind": f.kind, "rule": slug(f.kind), "file": f.file, "line": f.line, "end": f.end,
+             "name": f.name, "message": f.message, "safe": f.safe}
+    fix = fix_for(f.edit, lines) if f.edit and lines is not None else None
+    if fix:
+        found["fix"] = fix
+    return found
 
 
 def _uri(root, file):

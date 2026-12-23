@@ -66,7 +66,8 @@ def cmd_scan(args):
     if fmt == "json":
         print(json.dumps({"version": __version__, "lines": total, "flagged_lines": len(dead),
                           "unused_dependencies": unused_deps, "hidden_by_baseline": hidden,
-                          "findings": [output.as_dict(f) for f in found]}, indent=2))
+                          "findings": [output.as_dict(f, project.lines.get(f.file))
+                                       for f in found]}, indent=2))
         return code
     print(f"\n  {share:.1%} of this project can probably be swept away")
     print(f"  {len(dead):,} of {total:,} lines, in {len(sources):,} files\n")

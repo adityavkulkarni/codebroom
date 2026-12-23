@@ -67,7 +67,7 @@ path = "src/codebroom/__init__.py"
 packages = ["src/codebroom"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["benchmarks/.venv-tools", ".venv", "*.html"]
+exclude = ["benchmarks/.venv-tools", ".venv", "*.html", "editors"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
